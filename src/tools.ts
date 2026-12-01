@@ -11,9 +11,15 @@ export async function readFile(path: string): Promise<string> {
 }
 
 export async function writeFile(path: string, content: string): Promise<string> {
-  await fsWriteFile(path, content, "utf-8");
-  return `已写入 ${path}（${content.length} 字符）`;
+  try {
+    await fsWriteFile(path, content, "utf-8");
+    return `已写入 ${path}（${content.length} 字符）`;
+  } catch (e:unknown) {
+    // 返回字符串给LLM看到
+    return `写入失败：${e instanceof Error ? e.message : String(e)}。请检查路径是否正确？`;
+  }
 }
+
 
 export async function runShell(command: string): Promise<string> {
   const rl = readline.createInterface({ input, output });
