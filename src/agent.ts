@@ -1,6 +1,5 @@
 import OpenAI from "openai";
-import { TOOLS } from "./schemas.js";
-import { closePrompt, TOOL_FUNCS } from "./tools.js";
+import { closePrompt, execute, getSchemas } from "./tools/index.js";
 
 const apiKey = process.env.API_KEY;
 if (!apiKey) {
@@ -24,7 +23,7 @@ const SYSTEM = `你是一个能操作本地文件和命令行的编程助手。
 async function chat(messages: OpenAI.ChatCompletionMessageParam[]): Promise<OpenAI.ChatCompletion> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await client.chat.completions.create({ model: MODEL, messages, tools: TOOLS });
+      return await client.chat.completions.create({ model: MODEL, messages, tools: getSchemas() });
     } catch (error) {
       const status = (error as { status?: number }).status;
       const retryable = status === 429 || (typeof status === "number" && status >= 500);
@@ -79,10 +78,7 @@ export async function run(task: string): Promise<void> {
             result = "重复调用：同样的工具和参数已经执行过了，请换一种方式，或者直接总结结果。";
           } else {
             const args = JSON.parse(rawArgs) as Record<string, unknown>;
-            const fn = TOOL_FUNCS[name];
-            result = fn
-              ? await fn(args)
-              : `未知工具：${name}（可用工具：${Object.keys(TOOL_FUNCS).join(", ")}）`;
+            result = await execute(name, args);
           }
         } catch (error: unknown) {
           result = `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
