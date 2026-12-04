@@ -1,4 +1,5 @@
 import type OpenAI from "openai";
+import { permission, type Risk } from "./permissions.js";
 
 /**
  * 工具注册表（数据驱动）
@@ -15,6 +16,12 @@ export interface ToolDef {
   schema: OpenAI.ChatCompletionTool;
   /** 真正执行逻辑，参数是模型返回的 arguments 对象 */
   run: ToolRun;
+  /**
+   * 风险声明，影响 permissions 的判定：
+   * safe = 只读直接放行；confirm = 人工确认（默认）；deny = 永久禁用。
+   * 不写时按 confirm 处理（fail-closed），新工具不会裸奔。
+   */
+  risk?: Risk;
 }
 
 /** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
@@ -86,6 +93,10 @@ export async function execute(name: string, args?: unknown): Promise<string> {
   if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args))) {
     return `参数错误：${name} 的 arguments 必须是一个 JSON 对象`;
   }
+
+  // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
+  const decision = await permission.check(name, (args ?? {}) as ToolArgs, tool.risk ?? "confirm");
+  if (!decision.allowed) return decision.reason ?? "操作被拒绝";
 
   try {
     const result = await tool.run((args ?? {}) as ToolArgs);

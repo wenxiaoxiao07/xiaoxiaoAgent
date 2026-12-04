@@ -18,6 +18,8 @@ export const readFileTool = defineTool({
     },
   },
 
+  risk: "safe",
+
   async run({ path: p }) {
     const r = resolveInProject(p);
     if (!r.ok) return r.error;

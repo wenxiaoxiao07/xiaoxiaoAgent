@@ -17,4 +17,11 @@ export {
   MAX_OUTPUT_CHARS,
 } from "../registry.js";
 export type { ToolArgs, ToolDef, ToolRun } from "../registry.js";
-export { closePrompt } from "./shell.js";
+export {
+  closePrompt,
+  permission,
+  REMEMBERABLE,
+  resolveInWorkspace,
+  WORKSPACE,
+} from "../permissions.js";
+export type { Decision, Risk } from "../permissions.js";
