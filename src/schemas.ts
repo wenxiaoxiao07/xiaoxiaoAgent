@@ -27,12 +27,12 @@ function tool(
 }
 
 export const TOOLS: ToolDef[] = [
-  tool("read_file", "读取文件内容", { path: "文件路径" }),
-  tool("write_file", "写入文件（覆盖）", {
+  tool("read_file", "读取项目内文件内容（路径相对项目根目录）", { path: "文件路径" }),
+  tool("write_file", "写入/覆盖项目内文件（路径相对项目根目录，会自动创建目录）", {
     path: "文件路径",
     content: "完整文件内容",
   }),
-  tool("run_shell", "执行 shell 命令并返回输出", {
+  tool("run_shell", "在项目根目录执行 shell 命令并返回输出（执行前需用户确认）", {
     command: "要执行的命令",
   }),
 ];
