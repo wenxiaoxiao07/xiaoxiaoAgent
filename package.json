@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "agent": "tsx --env-file=.env src/agent.ts"
+    "agent": "tsx --env-file=.env src/agent.ts",
+    "check:permissions": "tsx scripts/check-permissions.ts"
   },
   "dependencies": {
     "openai": "^4.0.0"
