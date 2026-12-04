@@ -1,0 +1,96 @@
+import type OpenAI from "openai";
+
+/**
+ * 工具注册表（数据驱动）
+ * - 每个工具 = 一份 schema（给模型看）+ 一个 run 函数（真正执行）
+ * - 新增工具只需要 defineTool 一次，不用改主循环
+ */
+
+export type ToolArgs = Record<string, unknown>;
+
+export type ToolRun = (args: ToolArgs) => Promise<string> | string;
+
+export interface ToolDef {
+  /** OpenAI / DeepSeek 的 function calling 格式 */
+  schema: OpenAI.ChatCompletionTool;
+  /** 真正执行逻辑，参数是模型返回的 arguments 对象 */
+  run: ToolRun;
+}
+
+/** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
+export const MAX_OUTPUT_CHARS = 30_000;
+
+/** OpenAI 规定：工具名只能包含字母、数字、下划线和短横线，最长 64 */
+const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+const registry = new Map<string, ToolDef>();
+
+export function truncateText(text: string, limit = MAX_OUTPUT_CHARS): string {
+  if (text.length <= limit) return text;
+  const half = Math.floor(limit / 2);
+  return (
+    `${text.slice(0, half)}\n\n[...输出过长，中间省略 ${text.length - limit} 字符...]\n\n` +
+    text.slice(-half)
+  );
+}
+
+/**
+ * 注册一个工具。name 来自 schema.function.name，重复注册会直接抛错，
+ * 这样工具名写错/撞名会在启动时就暴露，而不是等模型调用时才发现。
+ */
+export function registerTool(def: ToolDef): ToolDef {
+  const fn = def?.schema?.function;
+  if (!fn || (def.schema as { type?: string }).type !== "function") {
+    throw new Error("registerTool：schema 必须是 function 类型");
+  }
+  if (!TOOL_NAME_RE.test(fn.name)) {
+    throw new Error(
+      `registerTool：工具名 "${fn.name}" 不合法，只能包含字母、数字、_、-，长度 1~64`
+    );
+  }
+  if (registry.has(fn.name)) {
+    throw new Error(`registerTool：工具名重复 "${fn.name}"，请检查是否注册了两遍`);
+  }
+  registry.set(fn.name, def);
+  return def;
+}
+
+/** 静态工具的写法：registerTool 的别名，语义更清楚 */
+export function defineTool(def: ToolDef): ToolDef {
+  return registerTool(def);
+}
+
+/** 给模型看的工具说明书列表 */
+export function getSchemas(): OpenAI.ChatCompletionTool[] {
+  return [...registry.values()].map((t) => t.schema);
+}
+
+export function listTools(): string[] {
+  return [...registry.keys()];
+}
+
+export function hasTool(name: string): boolean {
+  return registry.has(name);
+}
+
+/**
+ * 统一执行入口：永远返回字符串，永远不抛异常。
+ * 以后接 MCP 时，MCP 的工具只要先转成 ToolDef 注册进来，这里不需要改。
+ */
+export async function execute(name: string, args?: unknown): Promise<string> {
+  const tool = registry.get(name);
+  if (!tool) {
+    return `未知工具：${name}（可用工具：${listTools().join(", ") || "无"}）`;
+  }
+
+  if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args))) {
+    return `参数错误：${name} 的 arguments 必须是一个 JSON 对象`;
+  }
+
+  try {
+    const result = await tool.run((args ?? {}) as ToolArgs);
+    return truncateText(typeof result === "string" ? result : String(result));
+  } catch (error: unknown) {
+    return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
+  }
+}
