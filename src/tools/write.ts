@@ -20,6 +20,8 @@ export const writeFileTool = defineTool({
     },
   },
 
+  risk: "confirm",
+
   async run({ path: p, content }) {
     const r = resolveInProject(p);
     if (!r.ok) return r.error;
