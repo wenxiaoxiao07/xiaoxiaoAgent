@@ -1,4 +1,3 @@
-import type OpenAI from "openai";
 import { isSummaryMessage } from "./messages.js";
 import { contentText } from "./tokens.js";
 import type { ChatMessage, DecisionItem, FileOps, SummaryDoc } from "./types.js";
@@ -473,6 +472,3 @@ function stripCodeFence(text: string): string {
   }
   return lines.join("\n").trim();
 }
-
-// 仅用于类型收敛：显式引用 OpenAI 类型，确保 ChatMessage 与 SDK 保持一致。
-export type _MessageParam = OpenAI.ChatCompletionMessageParam;
