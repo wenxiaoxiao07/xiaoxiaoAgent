@@ -6,7 +6,9 @@
     "agent": "tsx --env-file=.env src/agent.ts",
     "check:permissions": "tsx scripts/check-permissions.ts",
     "check:context": "tsx scripts/check-context.ts",
-    "check:session": "tsx scripts/check-session.ts"
+    "check:session": "tsx scripts/check-session.ts",
+    "check:shell": "tsx scripts/check-shell.ts",
+    "check:tools": "tsx scripts/check-tools.ts"
   },
   "dependencies": {
     "openai": "^4.0.0"
