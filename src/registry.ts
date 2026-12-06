@@ -64,6 +64,20 @@ export function registerTool(def: ToolDef): ToolDef {
   if (registry.has(fn.name)) {
     throw new Error(`registerTool：工具名重复 "${fn.name}"，请检查是否注册了两遍`);
   }
+  if (typeof fn.description !== "string" || fn.description.trim() === "") {
+    throw new Error(`registerTool：工具 "${fn.name}" 缺少 description，模型无法判断什么时候该用它`);
+  }
+  const parameters = fn.parameters as { type?: unknown } | undefined;
+  if (
+    !parameters ||
+    typeof parameters !== "object" ||
+    Array.isArray(parameters) ||
+    parameters.type !== "object"
+  ) {
+    throw new Error(
+      `registerTool：工具 "${fn.name}" 的 parameters 必须是 JSON Schema 对象（type: "object"）`
+    );
+  }
   registry.set(fn.name, def);
   return def;
 }
@@ -101,7 +115,12 @@ export async function execute(name: string, args?: unknown): Promise<string> {
   }
 
   // 廉价的前置检查：不通过就直接返回纠正提示，不进入权限确认，也不执行
-  const preflight = tool.preflight?.((args ?? {}) as ToolArgs);
+  let preflight: string | null | undefined;
+  try {
+    preflight = tool.preflight?.((args ?? {}) as ToolArgs);
+  } catch (error: unknown) {
+    return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
+  }
   if (preflight) return preflight;
 
   // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
