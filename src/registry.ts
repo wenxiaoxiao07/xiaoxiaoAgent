@@ -22,6 +22,12 @@ export interface ToolDef {
    * 不写时按 confirm 处理（fail-closed），新工具不会裸奔。
    */
   risk?: Risk;
+  /**
+   * 执行前的纯检查（可选）：返回字符串表示「不执行，直接把这句话返回给模型」。
+   * 它在权限判定之前运行，所以被拦下的调用不会弹确认、也不会真正执行。
+   * 典型用途：命令方言不对（Windows 上写 ls）、参数明显非法时，快速纠正模型。
+   */
+  preflight?: (args: ToolArgs) => string | null;
 }
 
 /** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
@@ -93,6 +99,10 @@ export async function execute(name: string, args?: unknown): Promise<string> {
   if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args))) {
     return `参数错误：${name} 的 arguments 必须是一个 JSON 对象`;
   }
+
+  // 廉价的前置检查：不通过就直接返回纠正提示，不进入权限确认，也不执行
+  const preflight = tool.preflight?.((args ?? {}) as ToolArgs);
+  if (preflight) return preflight;
 
   // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
   const decision = await permission.check(name, (args ?? {}) as ToolArgs, tool.risk ?? "confirm");

@@ -4,6 +4,30 @@ import { decode, errText, ROOT } from "./shared.js";
 
 const SHELL_TIMEOUT_MS = 60_000;
 const SHELL_OUTPUT_CHARS = 4_000;
+const IS_WINDOWS = process.platform === "win32";
+
+/** 明显属于 Unix 的写法；只在 Windows 下用于提前纠正模型，避免执行后报一堆费解错误 */
+const UNIX_TOKEN = "ls|cat|grep|sed|awk|rm|cp|mv|head|tail|touch|chmod|ln|pwd|which";
+const UNIX_COMMAND_RE = new RegExp(
+  `^(?:${UNIX_TOKEN})\\b|(?:&&|\\|\\||;|\\|)\\s*(?:${UNIX_TOKEN})\\b|2>\\s*/dev/null|\\bfind\\s+[.-]`,
+  "i"
+);
+
+export function detectUnixCommand(command: string): boolean {
+  return UNIX_COMMAND_RE.test(command.trim());
+}
+
+export function unixMismatchHint(command: string): string | null {
+  if (!IS_WINDOWS || !detectUnixCommand(command)) return null;
+  return (
+    "未执行：当前是 Windows cmd.exe，不是 bash/PowerShell。列目录用 dir，读文件优先用 read_file，" +
+    "查找文件用 dir /s /b，搜索文本用 findstr；不要使用 ls、cat、find、grep 或 2>/dev/null 等 Unix 命令和语法。"
+  );
+}
+
+const SHELL_DESCRIPTION = IS_WINDOWS
+  ? "在项目根目录通过 Windows cmd.exe 执行命令（不是 bash/PowerShell）。列目录用 dir，查找文件用 dir /s /b，搜索文本用 findstr；不支持 ls/cat/find/grep 等 Unix 命令。执行前需用户确认。"
+  : "在项目根目录执行一条 shell 命令，返回退出码和输出（执行前需用户确认）。";
 
 interface ExecResult {
   stdout: Buffer;
@@ -53,7 +77,7 @@ export const runShellTool = defineTool({
     type: "function",
     function: {
       name: "run_shell",
-      description: "在项目根目录执行一条 shell 命令，返回退出码和输出（执行前需用户确认）。",
+      description: SHELL_DESCRIPTION,
       parameters: {
         type: "object",
         properties: {
@@ -65,6 +89,10 @@ export const runShellTool = defineTool({
   },
 
   risk: "confirm",
+
+  preflight(args) {
+    return typeof args.command === "string" ? unixMismatchHint(args.command) : null;
+  },
 
   async run({ command }) {
     if (typeof command !== "string" || command.trim() === "") {

@@ -7,7 +7,8 @@ export const readFileTool = defineTool({
     type: "function",
     function: {
       name: "read_file",
-      description: "读取项目内文本文件的内容（路径相对项目根目录），内容过长会自动截断。",
+      description:
+        "读取项目内文本文件的内容（路径相对项目根目录），只读、不需要确认。读取文件内容请优先用这个工具，不要用 run_shell 的 cat/type；内容过长会自动截断。",
       parameters: {
         type: "object",
         properties: {
