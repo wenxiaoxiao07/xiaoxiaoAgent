@@ -8,7 +8,8 @@
     "check:context": "tsx scripts/check-context.ts",
     "check:session": "tsx scripts/check-session.ts",
     "check:shell": "tsx scripts/check-shell.ts",
-    "check:tools": "tsx scripts/check-tools.ts"
+    "check:tools": "tsx scripts/check-tools.ts",
+    "check:skills": "tsx scripts/check-skills.ts"
   },
   "dependencies": {
     "openai": "^4.0.0"
