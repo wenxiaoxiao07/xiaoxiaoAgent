@@ -20,6 +20,7 @@ import {
   type PendingToolCall,
   type SessionEvent,
 } from "./session/index.js";
+import { buildSkillIndex, getSkillWarnings } from "./skills/index.js";
 import { closePrompt, execute, getSchemas } from "./tools/index.js";
 
 const apiKey = process.env.API_KEY;
@@ -34,6 +35,9 @@ const MAX_STEPS = Number(process.env.MAX_STEPS ?? 20) || 20;
 const IS_WINDOWS = process.platform === "win32";
 const SHELL_NAME = IS_WINDOWS ? "cmd.exe" : (process.env.SHELL ?? "/bin/sh");
 
+const SKILL_INDEX = buildSkillIndex();
+for (const warning of getSkillWarnings()) console.warn(`[技能] ${warning}`);
+
 const SYSTEM = [
   "你是一个能操作本地文件和命令行的编程助手。",
   "但是仅限于当前目录下，不要离开本项目目录进行修改文件；需要时调用工具，完成任务后直接用文字总结，不要再调用工具。",
@@ -47,6 +51,7 @@ const SYSTEM = [
   "- 读取文件内容优先用 read_file（只读、不需要确认），不要用 cat/type 读文件；写文件用 write_file。",
   "- run_shell 只用于构建、测试、运行程序、git 等必须执行命令的场景。",
   "- 工具失败时不要凭空猜测项目内容：换正确工具或当前平台的写法重试，或说明失败原因。",
+  ...(SKILL_INDEX ? ["", SKILL_INDEX] : []),
 ].join("\n");
 
 /** 上下文压缩配置：窗口 - 预留 = 触发线；keepRecent 是压缩后至少保留的 token。 */

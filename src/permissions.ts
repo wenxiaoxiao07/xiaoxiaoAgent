@@ -55,6 +55,9 @@ const DENY_PATTERNS: RegExp[] = [
 /** 允许「本次会话一直允许」的工具；run_shell 不在里面，每条命令都要过目 */
 export const REMEMBERABLE = new Set(["write_file"]);
 
+/** 这些目录只能由程序自身维护：技能定义、会话日志，禁止 Agent 用 write_file 改写 */
+const PROTECTED_WRITE_DIRS = new Set(["skills", ".agent"]);
+
 /** 把路径解析成绝对路径；不在工作区内（含符号链接/目录联接逃逸）返回 null */
 export function resolveInWorkspace(input: string): string | null {
   const abs = path.resolve(WORKSPACE, input);
@@ -214,6 +217,16 @@ export class PermissionManager {
       const p = args.path;
       if (typeof p === "string" && resolveInWorkspace(p) === null) {
         return `路径 ${JSON.stringify(p)} 在工作区 ${WORKSPACE} 之外，禁止访问。`;
+      }
+      if (name === "write_file" && typeof p === "string") {
+        const abs = resolveInWorkspace(p);
+        if (abs) {
+          const rel = path.relative(WORKSPACE, abs);
+          const first = rel.split(path.sep)[0]?.toLowerCase() ?? "";
+          if (PROTECTED_WRITE_DIRS.has(first)) {
+            return `受保护目录：${path.join(WORKSPACE, first)} 只能由程序维护，禁止用 write_file 修改。`;
+          }
+        }
       }
     }
     if (name === "run_shell") {

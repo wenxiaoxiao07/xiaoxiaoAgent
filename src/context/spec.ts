@@ -260,8 +260,17 @@ export function renderSummaryBody(doc: SummaryDoc): string {
   return lines.join("\n").trimEnd();
 }
 
-export function renderSummary(doc: SummaryDoc, fileOps: FileOps): string {
+export function renderSummary(
+  doc: SummaryDoc,
+  fileOps: FileOps,
+  loadedSkills: string[] = [],
+): string {
   const parts = [renderSummaryBody(doc)];
+  if (loadedSkills.length > 0) {
+    parts.push(
+      `<loaded-skills>\n${loadedSkills.map((skill) => `- ${skill}`).join("\n")}\n</loaded-skills>`,
+    );
+  }
   if (fileOps.readFiles.length > 0) {
     parts.push(`<read-files>\n${fileOps.readFiles.map((file) => `- ${file}`).join("\n")}\n</read-files>`);
   }
@@ -303,6 +312,38 @@ export function extractFileOps(messages: readonly ChatMessage[]): FileOps {
 
   const limit = (set: Set<string>): string[] => [...set].slice(-50);
   return { readFiles: limit(readFiles), modifiedFiles: limit(modifiedFiles), commands: limit(commands) };
+}
+
+/** 从被压缩的历史里提取加载过的技能名，压缩后只保留名字，提示需要时重新加载。 */
+export function extractLoadedSkills(messages: readonly ChatMessage[]): string[] {
+  const names = new Set<string>();
+
+  for (const message of messages) {
+    // 二次压缩时，上一次摘要里的 <loaded-skills> 也要继续传递
+    if (message.role === "user" && typeof message.content === "string") {
+      const block = message.content.match(/<loaded-skills>([\s\S]*?)<\/loaded-skills>/);
+      if (block) {
+        for (const line of block[1].split("\n")) {
+          const match = line.match(/^\s*-\s*(.+?)\s*$/);
+          if (match) names.add(match[1]);
+        }
+      }
+      continue;
+    }
+
+    if (message.role !== "assistant") continue;
+    for (const call of message.tool_calls ?? []) {
+      if (call.type !== "function" || call.function.name !== "load_skill") continue;
+      try {
+        const args = JSON.parse(call.function.arguments) as { name?: unknown };
+        if (typeof args.name === "string" && args.name.trim()) names.add(args.name.trim());
+      } catch {
+        continue;
+      }
+    }
+  }
+
+  return [...names].slice(0, 20);
 }
 
 export function emptyDoc(): SummaryDoc {

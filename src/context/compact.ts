@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { findCutPoint } from "./cut.js";
 import { buildSummaryMessage, isSummaryMessage } from "./messages.js";
-import { extractFileOps, renderSummary } from "./spec.js";
+import { extractFileOps, extractLoadedSkills, renderSummary } from "./spec.js";
 import { generateSummary, type RawCompletion } from "./summary.js";
 import { estimateMessagesTokens } from "./tokens.js";
 import type { ChatMessage, CompactionRecord, ContextConfig, SummaryDoc } from "./types.js";
@@ -31,7 +31,7 @@ export async function compactMessages(
     completion: deps.completion,
     ...(previous ? { previousDoc: previous.doc } : {}),
   });
-  const summaryText = renderSummary(result.doc, extractFileOps(prefix));
+    const summaryText = renderSummary(result.doc, extractFileOps(prefix), extractLoadedSkills(prefix));
   const nextMessages = replacePrefixWithSummary(messages, cut, summaryText);
 
   return {
@@ -70,7 +70,7 @@ export function degradeMessages(
     if (cut <= 0) continue;
     const prefix = messages.slice(0, cut);
     const doc = buildFallbackDoc(prefix, reason);
-    const summaryText = renderSummary(doc, extractFileOps(prefix));
+    const summaryText = renderSummary(doc, extractFileOps(prefix), extractLoadedSkills(prefix));
     const nextMessages = replacePrefixWithSummary(messages, cut, summaryText);
 
     last = {

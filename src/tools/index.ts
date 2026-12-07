@@ -5,6 +5,7 @@
 import "./read.js";
 import "./write.js";
 import "./shell.js";
+import "./skill.js";
 
 export {
   defineTool,

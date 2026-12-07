@@ -7,3 +7,6 @@ node_modules/
 .agent/
 docs/
 .workbuddy/
+
+# 忽略掉skills技能文件，用户需自定义技能
+skills/*
