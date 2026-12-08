@@ -9,7 +9,11 @@
     "check:session": "tsx scripts/check-session.ts",
     "check:shell": "tsx scripts/check-shell.ts",
     "check:tools": "tsx scripts/check-tools.ts",
-    "check:skills": "tsx scripts/check-skills.ts"
+    "check:skills": "tsx scripts/check-skills.ts",
+    "web": "tsx --env-file=.env src/web/server.ts",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:install": "npm --prefix web install"
   },
   "dependencies": {
     "openai": "^4.0.0"

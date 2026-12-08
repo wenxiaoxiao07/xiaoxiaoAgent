@@ -1,0 +1,289 @@
+import type OpenAI from "openai";
+import { compactMessages, degradeMessages } from "../context/compact.js";
+import { createModelCompletion } from "../context/summary.js";
+import { estimateContextTokens, shouldCompact } from "../context/tokens.js";
+import type {
+  ChatMessage,
+  CompactionRecord,
+  ContextConfig,
+  TokenUsageInfo,
+} from "../context/types.js";
+import { permission, type Ask } from "../permissions.js";
+import type { SessionStore } from "../session/store.js";
+import { execute, getSchemas } from "../tools/index.js";
+
+/** 运行过程中向外抛的事件：CLI 打印，Web 通过 WebSocket 推送。 */
+export type AgentEvent =
+  | { type: "step"; step: number }
+  | { type: "assistant"; content: string | null; toolCalls: Array<{ id: string; name: string }> }
+  | { type: "tool_start"; step: number; toolCallId: string; name: string; args: Record<string, unknown> }
+  | { type: "tool_result"; step: number; toolCallId: string; name: string; result: string }
+  | { type: "compaction"; tokensBefore: number; tokensAfter: number; degraded: boolean; messages: number }
+  | { type: "done"; reply: string; steps: number }
+  | { type: "max_steps"; steps: number };
+
+export interface RunLoopOptions {
+  store: SessionStore;
+  messages: ChatMessage[];
+  messageSeqs: number[];
+  lastCompaction?: CompactionRecord;
+  systemPrompt: string;
+  client: OpenAI;
+  model: string;
+  /** 注入人工确认；不传则使用终端确认（CLI）。 */
+  ask?: Ask;
+  emit: (event: AgentEvent) => void;
+  signal?: AbortSignal;
+  maxSteps: number;
+  contextConfig: ContextConfig;
+  contextEnabled: boolean;
+  summaryMaxTokens: number;
+}
+
+function abortedError(): Error {
+  const error = new Error("用户取消了本次运行");
+  error.name = "AbortError";
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortedError();
+}
+
+/** 带简单重试的请求：429 / 5xx 时重试 2 次 */
+async function request(
+  client: OpenAI,
+  model: string,
+  messages: ChatMessage[],
+): Promise<OpenAI.ChatCompletion> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await client.chat.completions.create({ model, messages, tools: getSchemas() });
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      const retryable = status === 429 || (typeof status === "number" && status >= 500);
+      if (retryable && attempt < 3) {
+        console.error(`[请求失败（${status}），第 ${attempt} 次重试...]`);
+        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/**
+ * 核心循环：CLI 与 Web 共用。
+ * 只负责「跑一轮对话」；会话的创建/恢复、锁的获取与释放由调用方处理。
+ */
+export async function runLoop(options: RunLoopOptions): Promise<{ reply: string; steps: number }> {
+  const {
+    store,
+    messages,
+    messageSeqs,
+    systemPrompt,
+    client,
+    model,
+    emit,
+    signal,
+    maxSteps,
+    contextConfig,
+    contextEnabled,
+    summaryMaxTokens,
+  } = options;
+
+  void systemPrompt;
+  let lastCompaction = options.lastCompaction;
+  const callCounts = new Map<string, number>();
+
+  const summarize = createModelCompletion(client, model, summaryMaxTokens);
+
+  let lastUsage: TokenUsageInfo | undefined;
+  let compactionFailures = 0;
+  let lastReply = "";
+
+  permission.setAsk(options.ask);
+  try {
+    for (let step = 1; step <= maxSteps; step++) {
+      throwIfAborted(signal);
+      emit({ type: "step", step });
+
+      if (contextEnabled) {
+        const tokens = estimateContextTokens(messages, {
+          usage: lastUsage,
+          extraChars: JSON.stringify(getSchemas()).length,
+        });
+
+        if (shouldCompact(tokens, contextConfig)) {
+          try {
+            const outcome = await compactMessages(
+              messages,
+              { config: contextConfig, completion: summarize },
+              lastCompaction,
+            );
+            if (outcome) {
+              const cut = outcome.record.firstKeptIndex;
+              const replacedThroughSeq = messageSeqs[cut - 1] ?? 0;
+              const tailSeqs = messageSeqs.slice(cut);
+              const event = store.append({
+                type: "compaction",
+                replacedThroughSeq,
+                summaryText: outcome.record.summaryText,
+                doc: outcome.record.doc,
+                tokensBefore: outcome.record.tokensBefore,
+                tokensAfter: outcome.record.tokensAfter,
+                degraded: outcome.record.degraded,
+                ...(outcome.record.degradedReason
+                  ? { degradedReason: outcome.record.degradedReason }
+                  : {}),
+              });
+
+              messages.length = 0;
+              messages.push(...outcome.messages);
+              messageSeqs.length = 0;
+              messageSeqs.push(0, event.seq, ...tailSeqs);
+              lastCompaction = outcome.record;
+              lastUsage = undefined;
+              compactionFailures = 0;
+              emit({
+                type: "compaction",
+                tokensBefore: outcome.record.tokensBefore,
+                tokensAfter: outcome.record.tokensAfter,
+                degraded: outcome.record.degraded,
+                messages: messages.length,
+              });
+            }
+          } catch (error: unknown) {
+            compactionFailures += 1;
+            const reason = error instanceof Error ? error.message : String(error);
+            console.error(`[上下文压缩失败 ${compactionFailures}/2] ${reason}`);
+            if (compactionFailures >= 2) {
+              const degraded = degradeMessages(
+                messages,
+                { config: contextConfig, completion: summarize },
+                `连续 ${compactionFailures} 次压缩失败：${reason}`,
+              );
+              if (degraded) {
+                const cut = degraded.record.firstKeptIndex;
+                const replacedThroughSeq = messageSeqs[cut - 1] ?? 0;
+                const tailSeqs = messageSeqs.slice(cut);
+                const event = store.append({
+                  type: "compaction",
+                  replacedThroughSeq,
+                  summaryText: degraded.record.summaryText,
+                  doc: degraded.record.doc,
+                  tokensBefore: degraded.record.tokensBefore,
+                  tokensAfter: degraded.record.tokensAfter,
+                  degraded: true,
+                  degradedReason: degraded.record.degradedReason ?? reason,
+                });
+                messages.length = 0;
+                messages.push(...degraded.messages);
+                messageSeqs.length = 0;
+                messageSeqs.push(0, event.seq, ...tailSeqs);
+                lastCompaction = degraded.record;
+                lastUsage = undefined;
+                compactionFailures = 0;
+                emit({
+                  type: "compaction",
+                  tokensBefore: degraded.record.tokensBefore,
+                  tokensAfter: degraded.record.tokensAfter,
+                  degraded: true,
+                  messages: messages.length,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      throwIfAborted(signal);
+      const requestLength = messages.length;
+      const resp = await request(client, model, messages);
+      lastUsage = resp.usage?.prompt_tokens
+        ? { promptTokens: resp.usage.prompt_tokens, messageCount: requestLength }
+        : undefined;
+
+      const msg = resp.choices[0].message;
+      const toolCalls = (msg.tool_calls ?? []).map((call) => ({
+        id: call.id,
+        name: call.function.name,
+      }));
+
+      store.append({
+        type: "assistant_message",
+        content: msg.content ?? null,
+        toolCalls: (msg.tool_calls ?? []).map((call) => ({
+          id: call.id,
+          name: call.function.name,
+          arguments: call.function.arguments,
+        })),
+      });
+
+      messages.push({
+        role: "assistant",
+        content: msg.content,
+        tool_calls: msg.tool_calls,
+      });
+      messageSeqs.push(store.lastSeq);
+
+      emit({ type: "assistant", content: msg.content ?? null, toolCalls });
+
+      if (!msg.tool_calls || msg.tool_calls.length === 0) {
+        lastReply = msg.content ?? "";
+        store.append({ type: "run_end", reason: "completed" });
+        emit({ type: "done", reply: lastReply, steps: step });
+        return { reply: lastReply, steps: step };
+      }
+
+      for (const call of msg.tool_calls) {
+        throwIfAborted(signal);
+        const name = call.function.name;
+        const rawArgs = call.function.arguments;
+
+        let result: string;
+        let args: Record<string, unknown> = {};
+        try {
+          const signature = `${name}:${rawArgs}`;
+          const times = (callCounts.get(signature) ?? 0) + 1;
+          callCounts.set(signature, times);
+
+          if (times > 2) {
+            result = "重复调用：同样的工具和参数已经执行过了，请换一种方式，或者直接总结结果。";
+          } else {
+            store.append({ type: "tool_started", toolCallId: call.id, name });
+            args = JSON.parse(rawArgs) as Record<string, unknown>;
+            emit({ type: "tool_start", step, toolCallId: call.id, name, args });
+            result = await execute(name, args);
+          }
+        } catch (error: unknown) {
+          result = `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
+        }
+
+        const resultEvent = store.append({
+          type: "tool_result",
+          toolCallId: call.id,
+          content: result,
+        });
+
+        messages.push({ role: "tool", tool_call_id: call.id, content: result });
+        messageSeqs.push(resultEvent.seq);
+        emit({ type: "tool_result", step, toolCallId: call.id, name, result });
+      }
+    }
+
+    store.append({ type: "run_end", reason: "max_steps" });
+    emit({ type: "max_steps", steps: maxSteps });
+    return { reply: lastReply, steps: maxSteps };
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    try {
+      store.append({ type: "run_end", reason: "error", error: message });
+    } catch {
+      // 会话可能已关闭，忽略写入失败
+    }
+    throw error;
+  } finally {
+    permission.setAsk(undefined);
+  }
+}

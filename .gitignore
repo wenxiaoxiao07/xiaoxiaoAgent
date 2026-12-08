@@ -5,6 +5,8 @@ node_modules/
 .vscode/
 .permissions-demo/
 .agent/
+web/dist/
+web/.npm-cache/
 docs/
 .workbuddy/
 
