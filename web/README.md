@@ -30,11 +30,13 @@ npm run web          # 打开 http://127.0.0.1:5174
 
 ## 功能
 
-- 会话列表、新建会话、打开历史（来自 `.agent/sessions/` 的 JSONL 事件流）。
+- 侧栏按「今天 / 昨天 / 7 天内 / 30 天内 / 月份」分组展示历史会话，支持新建、切换与移动端抽屉。
+- 对话区展示用户消息、助手答案（Markdown + 代码块复制），以及可折叠的**执行轨迹**：每一步的思考、工具调用（参数与结果）、压缩摘要、耗时与状态。
+- 欢迎页提供快捷示例；`?session=<id>` 可直接深链到某个会话。
 - 实时事件：每一步、工具调用（参数与结果卡片）、压缩摘要、完成/超限。
-- 人工确认：`write_file`、`run_shell` 等会弹出确认框，支持 `y` / `n` / `a`（仅可记忆的工具）、拒绝原因；120 秒未答复视为拒绝。
-- 中断：运行中点击「中断」发送 abort。
-- 断线重连：前端每 1.5 秒尝试重连，重连后自动刷新会话列表。
+- 人工确认：`write_file`、`run_shell` 等会弹出确认框，支持允许一次 / 本会话允许 / 拒绝，可填写拒绝原因；120 秒未答复视为拒绝。
+- 中断：运行中点击停止按钮发送 abort。
+- 断线重连：前端以 600ms 起步、最长 5s 的退避重连，重连后自动刷新会话列表。
 - 压缩摘要以独立卡片展示（`role: summary`）；工具结果不参与压缩切分点。
 
 ## WebSocket 协议
@@ -55,7 +57,7 @@ npm run web          # 打开 http://127.0.0.1:5174
 
 - `hello {sessions}`：连接建立时推送。
 - `sessions {sessions}`：会话列表（`id/title/updatedAt/messageCount`）。
-- `session {sessionId,messages,pending}`：历史回放。
+- `session {sessionId,messages,pending,timeline}`：历史回放，`timeline` 为服务端整理好的执行轨迹（`id/user/startedAt/steps/answer/notices/status/finishedAt`）。
 - `session_created {sessionId,requestedId}`：仅新建会话时。
 - `run_started {sessionId,text}`。
 - `agent_event {sessionId,event}`：`step / assistant / tool_start / tool_result / compaction / done / max_steps`。
@@ -78,9 +80,14 @@ src/web/
   ws.ts          最小 RFC6455 WebSocket 服务端（无第三方依赖）
   approvals.ts   确认 Broker：120 秒超时、y/n/a、可取消
   run-manager.ts 全局串行执行器：每轮重新 open + replay + runLoop
+  timeline.ts    把事件流整理成前端可直接渲染的执行轨迹
   server.ts      HTTP API + 静态文件 + WS 协议
 web/
-  src/           React 前端（App、消息/工具卡片、审批弹窗）
+  src/App.tsx    WebSocket 状态机、会话切换、深链与自动滚动
+  src/lib/       会话分组、轨迹 reducer 与格式化
+  src/components/ Sidebar、ExecutionTrace、TurnView、Composer、
+                 ApprovalDialog、Welcome、Markdown、Icon
+  src/styles.css DeepSeek 风浅色主题与响应式布局
   vite.config.ts 开发代理与构建配置
 ```
 

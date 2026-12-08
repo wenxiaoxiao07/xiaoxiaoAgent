@@ -12,6 +12,7 @@ import {
 } from "../session/index.js";
 import { ApprovalBroker } from "./approvals.js";
 import { RunManager } from "./run-manager.js";
+import { buildTimeline } from "./timeline.js";
 import { attachWebSocket, type WsConnection } from "./ws.js";
 
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
@@ -49,7 +50,9 @@ function contentText(content: ChatMessage["content"]): string {
 
 function summarizeSessions(): SessionSummary[] {
   return listSessions(sessionsRoot)
-    .slice(0, 100)
+    // 先按文件修改时间取最近的 200 个，避免历史会话很多时逐个重放事件。
+    .sort((a, b) => b.mtime - a.mtime)
+    .slice(0, 200)
     .map((session) => {
       const read = readEventsFile(session.path);
       const state = replaySession(read.events, "");
@@ -65,7 +68,9 @@ function summarizeSessions(): SessionSummary[] {
         updatedAt: Math.round(session.mtime),
         messageCount: state.messages.length,
       };
-    });
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 200);
 }
 
 interface UiToolCall {
@@ -124,13 +129,19 @@ function toUiMessages(messages: readonly ChatMessage[]): UiMessage[] {
   return result;
 }
 
-function loadSession(sessionId: string): { messages: ChatMessage[]; pending: unknown[] } | null {
+function loadSession(
+  sessionId: string,
+): { messages: ChatMessage[]; pending: unknown[]; timeline: ReturnType<typeof buildTimeline> } | null {
   if (!SESSION_ID_RE.test(sessionId)) return null;
   const path = join(sessionsRoot, sessionId, "events.jsonl");
   if (!existsSync(path)) return null;
   const read = readEventsFile(path);
   const state = replaySession(read.events, "");
-  return { messages: state.messages, pending: state.pending };
+  return {
+    messages: state.messages,
+    pending: state.pending,
+    timeline: buildTimeline(read.events, { live: runs.activeSessionId() === sessionId }),
+  };
 }
 
 function json(res: import("node:http").ServerResponse, status: number, body: unknown): void {
@@ -193,6 +204,7 @@ const server = createServer((req, res) => {
     json(res, 200, {
       sessionId,
       messages: toUiMessages(session.messages),
+      timeline: session.timeline,
       pending: session.pending,
     });
     return;
@@ -240,6 +252,7 @@ attachWebSocket(server, "/ws", (connection) => {
           type: "session",
           sessionId,
           messages: toUiMessages(session.messages),
+          timeline: session.timeline,
           pending: session.pending,
         });
         break;

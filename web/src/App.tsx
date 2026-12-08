@@ -1,378 +1,562 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentEvent, ApprovalRequest, ServerMessage, SessionSummary, UiMessage } from "./types";
+import { useEffect, useRef, useState } from "react";
+import type {
+  AgentEvent,
+  ApprovalRequest,
+  ConnectionStatus,
+  SessionSummary,
+  TimelineTurn,
+} from "./types";
+import { applyAgentEvent, finishTurn, startTurn } from "./lib/timeline";
+import { ApprovalDialog } from "./components/ApprovalDialog";
+import { Composer } from "./components/Composer";
+import { Icon } from "./components/Icon";
+import { Sidebar } from "./components/Sidebar";
+import { TurnView } from "./components/TurnView";
+import { Welcome } from "./components/Welcome";
 
-const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+function asString(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
 
-function tailId(sessionId: string): string {
-  return sessionId.split("-").slice(-1)[0] ?? sessionId;
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asSessions(value: unknown): SessionSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is SessionSummary => {
+    if (!item || typeof item !== "object") return false;
+    const record = item as Record<string, unknown>;
+    return (
+      typeof record.id === "string" &&
+      typeof record.title === "string" &&
+      typeof record.updatedAt === "number" &&
+      typeof record.messageCount === "number"
+    );
+  });
+}
+
+function asTimeline(value: unknown): TimelineTurn[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is TimelineTurn => {
+    if (!item || typeof item !== "object") return false;
+    const record = item as Record<string, unknown>;
+    return typeof record.id === "string" && Array.isArray(record.steps);
+  });
+}
+
+function markDisconnected(turn: TimelineTurn): TimelineTurn {
+  if (turn.status !== "running") return turn;
+  return {
+    ...turn,
+    status: "aborted",
+    finishedAt: Date.now(),
+    notices: [
+      ...turn.notices,
+      { kind: "info", text: "连接已断开，正在尝试重新连接…", at: Date.now() },
+    ],
+  };
+}
+
+function syncUrl(sessionId: string | null): void {
+  const url = new URL(window.location.href);
+  if (sessionId) url.searchParams.set("session", sessionId);
+  else url.searchParams.delete("session");
+  window.history.replaceState(null, "", url);
 }
 
 export default function App() {
+  const initialSession = useRef(new URLSearchParams(window.location.search).get("session"));
+  const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [items, setItems] = useState<UiMessage[]>([]);
-  const [running, setRunning] = useState(false);
-  const [status, setStatus] = useState("连接中…");
-  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
-  const [note, setNote] = useState("");
+  const [activeId, setActiveId] = useState<string | null>(initialSession.current);
+  const [turns, setTurns] = useState<TimelineTurn[]>([]);
   const [input, setInput] = useState("");
+  const [running, setRunning] = useState(false);
+  const [loadingSession, setLoadingSession] = useState(Boolean(initialSession.current));
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [approvalNote, setApprovalNote] = useState("");
+  const [banner, setBanner] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const activeRef = useRef<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const activeIdRef = useRef<string | null>(initialSession.current);
+  const runningRef = useRef(false);
+  const statusRef = useRef<ConnectionStatus>("connecting");
+  const lastSentRef = useRef<string | null>(null);
+  const awaitingStartRef = useRef(false);
+  const stickToBottomRef = useRef(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const handlerRef = useRef<(raw: string) => void>(() => undefined);
+  const newChatRef = useRef<() => void>(() => undefined);
 
-  activeRef.current = activeId;
+  const applyStatus = (value: ConnectionStatus) => {
+    statusRef.current = value;
+    setStatus(value);
+  };
 
-  const append = useCallback((item: UiMessage) => {
-    setItems((previous) => [...previous, item]);
-  }, []);
+  const applyRunning = (value: boolean) => {
+    runningRef.current = value;
+    setRunning(value);
+    if (value) setNow(Date.now());
+  };
 
-  const handleMessage = useCallback(
-    (message: ServerMessage) => {
-      switch (message.type) {
-        case "hello":
-        case "sessions":
-          setSessions((message.sessions as SessionSummary[]) ?? []);
-          break;
-        case "session": {
-          const sessionId = String(message.sessionId ?? "");
-          setActiveId(sessionId);
-          activeRef.current = sessionId;
-          setItems((message.messages as UiMessage[]) ?? []);
-          setRunning(false);
-          setApproval(null);
-          break;
+  const applyActive = (id: string | null) => {
+    activeIdRef.current = id;
+    setActiveId(id);
+    syncUrl(id);
+    stickToBottomRef.current = true;
+  };
+
+  const sendRaw = (payload: Record<string, unknown>) => {
+    const socket = socketRef.current;
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(payload));
+    }
+  };
+
+  function handleMessage(raw: string) {
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const type = asString(message.type);
+    switch (type) {
+      case "hello": {
+        applyStatus("online");
+        setSessions(asSessions(message.sessions));
+        setApproval(null);
+        if (activeIdRef.current) {
+          setLoadingSession(true);
+          sendRaw({ type: "open_session", sessionId: activeIdRef.current });
+        } else {
+          setLoadingSession(false);
         }
-        case "session_created": {
-          const sessionId = String(message.sessionId ?? "");
-          setActiveId(sessionId);
-          activeRef.current = sessionId;
-          break;
-        }
-        case "run_started": {
-          const text = String(message.text ?? "");
-          if (text) append({ role: "user", content: text });
-          setRunning(true);
-          setApproval(null);
-          break;
-        }
-        case "agent_event": {
-          const event = message.event as AgentEvent;
-          if (event.type === "assistant") {
-            append({
-              role: "assistant",
-              content: event.content ?? "",
-              toolCalls: (event.toolCalls ?? []).map((call) => ({
-                id: call.id,
-                name: call.name,
-                args: "",
-              })),
-            });
-          } else if (event.type === "tool_result") {
-            append({
-              role: "tool",
-              content: event.result,
-              toolCallId: event.toolCallId,
-              name: event.name,
-            });
-          } else if (event.type === "compaction") {
-            append({
-              role: "notice",
-              content: `上下文已压缩：${event.tokensBefore} → ${event.tokensAfter} tokens`,
-            });
-          } else if (event.type === "done" || event.type === "max_steps") {
-            setRunning(false);
-          }
-          break;
-        }
-        case "run_finished": {
-          setRunning(false);
-          if (!message.ok) {
-            append({ role: "error", content: `运行失败：${String(message.error ?? "未知错误")}` });
-          }
-          wsRef.current?.send(JSON.stringify({ type: "list_sessions" }));
-          break;
-        }
-        case "approval_request": {
-          setApproval({
-            requestId: String(message.requestId),
-            sessionId: String(message.sessionId ?? ""),
-            name: String(message.name ?? ""),
-            args: (message.args as Record<string, unknown>) ?? {},
-            rememberable: Boolean(message.rememberable),
-            timeoutMs: Number(message.timeoutMs ?? 120000),
-          });
-          setNote("");
-          break;
-        }
-        case "approval_result": {
-          setApproval((previous) =>
-            previous && previous.requestId === message.requestId ? null : previous,
-          );
-          if (!message.allowed && message.reason) {
-            append({ role: "notice", content: `已拒绝：${String(message.reason)}` });
-          }
-          break;
-        }
-        case "error": {
-          append({ role: "error", content: String(message.message ?? "未知错误") });
-          break;
-        }
-        default:
-          break;
+        break;
       }
-    },
-    [append],
-  );
+      case "sessions": {
+        setSessions(asSessions(message.sessions));
+        break;
+      }
+      case "session": {
+        const sessionId = asString(message.sessionId);
+        if (!sessionId) break;
+        const timeline = asTimeline(message.timeline);
+        applyActive(sessionId);
+        setTurns(timeline);
+        setLoadingSession(false);
+        setApprovalNote("");
+        setBanner(null);
+        applyRunning(timeline.some((turn) => turn.status === "running"));
+        stickToBottomRef.current = true;
+        break;
+      }
+      case "session_created": {
+        const sessionId = asString(message.sessionId);
+        if (!sessionId) break;
+        applyActive(sessionId);
+        setTurns([]);
+        const text = lastSentRef.current ?? "";
+        if (text) {
+          setSessions((previous) =>
+            previous.some((session) => session.id === sessionId)
+              ? previous
+              : [
+                  {
+                    id: sessionId,
+                    title: text.slice(0, 60),
+                    updatedAt: Date.now(),
+                    messageCount: 0,
+                  },
+                  ...previous,
+                ],
+          );
+        }
+        break;
+      }
+      case "run_started": {
+        awaitingStartRef.current = false;
+        const sessionId = asString(message.sessionId);
+        const text = asString(message.text);
+        if (!sessionId || sessionId !== activeIdRef.current) break;
+        setBanner(null);
+        setTurns((previous) => [...previous, startTurn(text)]);
+        applyRunning(true);
+        break;
+      }
+      case "agent_event": {
+        const sessionId = asString(message.sessionId);
+        if (!sessionId || sessionId !== activeIdRef.current) break;
+        const event = asRecord(message.event) as unknown as AgentEvent;
+        if (!asString(event.type)) break;
+        setTurns((previous) => {
+          for (let index = previous.length - 1; index >= 0; index -= 1) {
+            if (previous[index]?.status === "running") {
+              const next = [...previous];
+              next[index] = applyAgentEvent(previous[index] as TimelineTurn, event);
+              return next;
+            }
+          }
+          return previous;
+        });
+        break;
+      }
+      case "approval_request": {
+        const requestId = asString(message.requestId);
+        if (!requestId) break;
+        setApproval({
+          requestId,
+          sessionId: asString(message.sessionId),
+          name: asString(message.name, "工具调用"),
+          args: asRecord(message.args),
+          rememberable: message.rememberable === true,
+          timeoutMs:
+            typeof message.timeoutMs === "number" && message.timeoutMs > 0
+              ? message.timeoutMs
+              : 120_000,
+        });
+        setApprovalNote("");
+        break;
+      }
+      case "approval_result": {
+        const requestId = asString(message.requestId);
+        setApproval((previous) =>
+          previous && previous.requestId === requestId ? null : previous,
+        );
+        break;
+      }
+      case "run_finished": {
+        const ok = message.ok === true;
+        const error = asString(message.error);
+        const sessionId = asString(message.sessionId);
+        awaitingStartRef.current = false;
+        if (!sessionId || sessionId === activeIdRef.current) {
+          setTurns((previous) => {
+            for (let index = previous.length - 1; index >= 0; index -= 1) {
+              if (previous[index]?.status === "running") {
+                const next = [...previous];
+                next[index] = finishTurn(previous[index] as TimelineTurn, ok, error);
+                return next;
+              }
+            }
+            return previous;
+          });
+        }
+        applyRunning(false);
+        setApproval(null);
+        setApprovalNote("");
+        setLoadingSession(false);
+        sendRaw({ type: "list_sessions" });
+        break;
+      }
+      case "error": {
+        const text = asString(message.message, "发生未知错误");
+        setBanner(text);
+        if (text === "会话不存在") {
+          applyActive(null);
+          setTurns([]);
+          setLoadingSession(false);
+          applyRunning(false);
+        }
+        if (awaitingStartRef.current) {
+          awaitingStartRef.current = false;
+          const lastText = lastSentRef.current;
+          if (lastText) setInput((previous) => previous || lastText);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  handlerRef.current = handleMessage;
 
   useEffect(() => {
     let disposed = false;
+    let socket: WebSocket | null = null;
+    let retry = 0;
     let timer: number | undefined;
 
     const connect = () => {
-      const socket = new WebSocket(WS_URL);
-      wsRef.current = socket;
-      setStatus("连接中…");
-      socket.onopen = () => setStatus("已连接");
-      socket.onmessage = (event) => {
-        try {
-          handleMessage(JSON.parse(event.data as string) as ServerMessage);
-        } catch {
-          append({ role: "error", content: "服务端返回了无法解析的消息" });
-        }
+      if (disposed) return;
+      applyStatus("connecting");
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socketRef.current = socket;
+
+      socket.onopen = () => {
+        if (socketRef.current !== socket) return;
+        retry = 0;
+        applyStatus("online");
       };
+
+      socket.onmessage = (event: MessageEvent) => {
+        if (socketRef.current !== socket) return;
+        if (typeof event.data === "string") handlerRef.current(event.data);
+      };
+
       socket.onclose = () => {
         if (disposed) return;
-        setStatus("连接断开，重连中…");
-        setRunning(false);
-        timer = window.setTimeout(connect, 1500);
+        if (socketRef.current === socket) socketRef.current = null;
+        applyStatus("offline");
+        applyRunning(false);
+        setLoadingSession(false);
+        setApproval(null);
+        setTurns((previous) => previous.map(markDisconnected));
+        retry += 1;
+        timer = window.setTimeout(connect, Math.min(5000, 600 * retry));
       };
-      socket.onerror = () => setStatus("连接错误");
+
+      socket.onerror = () => {
+        socket?.close();
+      };
     };
 
     connect();
+
     return () => {
       disposed = true;
       if (timer) window.clearTimeout(timer);
-      wsRef.current?.close();
+      socket?.close();
     };
-  }, [append, handleMessage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [items.length, running]);
+    if (!running) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
 
-  const callIndex = useMemo(() => {
-    const map = new Map<string, { name: string; args: string }>();
-    for (const item of items) {
-      for (const call of item.toolCalls ?? []) map.set(call.id, call);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    if (stickToBottomRef.current) element.scrollTop = element.scrollHeight;
+  }, [turns, loadingSession]);
+
+  const activeSession = sessions.find((session) => session.id === activeId) ?? null;
+  const title =
+    activeSession?.title?.trim() ||
+    (turns[0]?.user ? turns[0].user.slice(0, 36) : "新对话");
+
+  useEffect(() => {
+    document.title = activeId ? `${title} · Nami` : "Nami · 本地智能体";
+  }, [activeId, title]);
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        newChatRef.current();
+        return;
+      }
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, []);
+
+  const selectSession = (id: string) => {
+    setSidebarOpen(false);
+    if (runningRef.current) {
+      setBanner("任务正在执行，请先停止或等待完成后再切换会话。");
+      return;
     }
-    return map;
-  }, [items]);
-
-  const send = () => {
-    const text = input.trim();
-    const socket = wsRef.current;
-    if (!text || running || !socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(
-      JSON.stringify({ type: "send_message", sessionId: activeRef.current, text }),
-    );
-    setInput("");
+    if (socketRef.current?.readyState !== WebSocket.OPEN) {
+      setBanner("本地服务尚未连接，稍后再试。");
+      return;
+    }
+    if (id === activeIdRef.current) return;
+    applyActive(id);
+    stickToBottomRef.current = true;
+    setTurns([]);
+    setLoadingSession(true);
+    setApproval(null);
+    setBanner(null);
+    sendRaw({ type: "open_session", sessionId: id });
   };
 
   const newChat = () => {
-    setActiveId(null);
-    activeRef.current = null;
-    setItems([]);
+    setSidebarOpen(false);
+    if (runningRef.current) {
+      setBanner("任务正在执行，请先停止或等待完成后再新建对话。");
+      return;
+    }
+    applyActive(null);
+    setTurns([]);
+    setInput("");
     setApproval(null);
-    setRunning(false);
+    setApprovalNote("");
+    setBanner(null);
+    setLoadingSession(false);
+    setFocusSignal((value) => value + 1);
   };
 
-  const openSession = (sessionId: string) => {
-    if (running) return;
-    wsRef.current?.send(JSON.stringify({ type: "open_session", sessionId }));
+  newChatRef.current = newChat;
+
+  const sendMessage = () => {
+    const text = input.trim();
+    if (!text || runningRef.current || statusRef.current !== "online") return;
+    lastSentRef.current = text;
+    awaitingStartRef.current = true;
+    setInput("");
+    stickToBottomRef.current = true;
+    sendRaw({ type: "send_message", sessionId: activeIdRef.current ?? undefined, text });
+  };
+
+  const abortRun = () => {
+    sendRaw({ type: "abort" });
   };
 
   const respondApproval = (answer: "y" | "n" | "a") => {
     if (!approval) return;
-    wsRef.current?.send(
-      JSON.stringify({
-        type: "approval",
-        requestId: approval.requestId,
-        answer,
-        ...(note.trim() ? { note: note.trim() } : {}),
-      }),
-    );
+    sendRaw({
+      type: "approval",
+      requestId: approval.requestId,
+      answer,
+      note: approvalNote.trim() || undefined,
+    });
     setApproval(null);
-    setNote("");
+    setApprovalNote("");
   };
 
-  const abort = () => {
-    wsRef.current?.send(JSON.stringify({ type: "abort" }));
+  const handleScroll = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    stickToBottomRef.current =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 140;
   };
+
+  const latestId = turns[turns.length - 1]?.id ?? null;
 
   return (
-    <div className="app">
-      <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">N</span>
-          <div>
-            <div className="brand-name">Nami Agent</div>
-            <div className="brand-sub">local · deepseek</div>
+    <div className="app-shell">
+      <Sidebar
+        sessions={sessions}
+        activeId={activeId}
+        runningSessionId={running ? activeId : null}
+        status={status}
+        open={sidebarOpen}
+        onNew={newChat}
+        onSelect={selectSession}
+        onClose={() => setSidebarOpen(false)}
+      />
+
+      {sidebarOpen ? (
+        <div className="sidebar-backdrop" role="presentation" onClick={() => setSidebarOpen(false)} />
+      ) : null}
+
+      <main className="chat">
+        <header className="chat-header">
+          <button
+            type="button"
+            className="icon-button only-mobile"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="打开会话列表"
+          >
+            <Icon name="menu" size={19} />
+          </button>
+          <div className="chat-heading">
+            <h1>{title}</h1>
+            <p>
+              {running
+                ? "智能体正在执行任务…"
+                : activeId
+                  ? `${turns.length} 轮对话 · 本地会话`
+                  : "开始一段新的对话"}
+            </p>
           </div>
-        </div>
-
-        <button className="new-chat" onClick={newChat} disabled={running}>
-          + 新会话
-        </button>
-
-        <div className="session-list">
-          {sessions.length === 0 && <div className="empty">还没有会话</div>}
-          {sessions.map((session) => (
-            <button
-              key={session.id}
-              className={`session-item ${activeId === session.id ? "active" : ""}`}
-              onClick={() => openSession(session.id)}
-              disabled={running}
-              title={session.id}
-            >
-              <span className="session-title">{session.title || "(空会话)"}</span>
-              <span className="session-meta">
-                {new Date(session.updatedAt).toLocaleString()} · {session.messageCount} 条
+          <div className="chat-header-actions">
+            {status !== "online" ? (
+              <span className={`conn-pill is-${status}`}>
+                <span className="status-dot" />
+                {status === "connecting" ? "连接中" : "已断开"}
               </span>
+            ) : null}
+            <button
+              type="button"
+              className="icon-button"
+              onClick={newChat}
+              title="开启新对话（Ctrl+J）"
+              aria-label="开启新对话"
+            >
+              <Icon name="plus" size={18} />
             </button>
-          ))}
-        </div>
-
-        <div className="status">
-          <span className={`dot ${status === "已连接" ? "ok" : "bad"}`} />
-          {status}
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <div>
-            <div className="topbar-title">
-              {activeId ? `会话 ${tailId(activeId)}` : "新会话"}
-            </div>
-            <div className="topbar-sub">{running ? "Agent 正在执行…" : "就绪"}</div>
           </div>
-          {running && (
-            <button className="danger" onClick={abort}>
-              中断
-            </button>
-          )}
         </header>
 
-        <div className="messages">
-          {items.length === 0 && (
-            <div className="welcome">
-              <h1>让 Agent 动手，而不只是聊天</h1>
-              <p>读取文件、写代码、跑命令；危险操作会先弹窗确认。</p>
-              <code>试试：读取 package.json，告诉我有哪些脚本</code>
-            </div>
-          )}
+        {banner ? (
+          <div className="banner" role="alert">
+            <Icon name="alert" size={15} />
+            <span>{banner}</span>
+            <button type="button" className="banner-close" onClick={() => setBanner(null)} aria-label="关闭提示">
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        ) : null}
 
-          {items.map((item, index) => {
-            if (item.role === "tool") {
-              const call = item.toolCallId ? callIndex.get(item.toolCallId) : undefined;
-              return (
-                <div className="tool-card" key={`${index}-tool`}>
-                  <div className="tool-head">
-                    <span className="tool-name">{item.name ?? call?.name ?? "tool"}</span>
-                    <span className="tool-badge">工具结果</span>
-                  </div>
-                  <pre className="tool-result">{item.content}</pre>
-                </div>
-              );
-            }
-            if (item.role === "summary") {
-              return (
-                <div className="summary-card" key={`${index}-summary`}>
-                  <div className="summary-head">此前对话摘要</div>
-                  <pre>{item.content}</pre>
-                </div>
-              );
-            }
-            if (item.role === "notice" || item.role === "error") {
-              return (
-                <div className={`notice ${item.role}`} key={`${index}-notice`}>
-                  {item.content}
-                </div>
-              );
-            }
-            return (
-              <div className={`bubble-row ${item.role}`} key={`${index}-${item.role}`}>
-                <div className={`bubble ${item.role}`}>
-                  {item.content && <div className="bubble-text">{item.content}</div>}
-                  {(item.toolCalls ?? []).length > 0 && (
-                    <div className="call-chips">
-                      {(item.toolCalls ?? []).map((call) => (
-                        <span className="call-chip" key={call.id}>
-                          {call.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+        <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
+          <div className="chat-inner">
+            {loadingSession ? (
+              <div className="session-loading">
+                <span className="mini-spinner" />
+                正在载入会话…
               </div>
-            );
-          })}
-          <div ref={bottomRef} />
+            ) : turns.length === 0 ? (
+              <Welcome
+                onPick={(text) => {
+                  setInput(text);
+                  setFocusSignal((value) => value + 1);
+                }}
+              />
+            ) : (
+              turns.map((turn) => (
+                <TurnView
+                  key={turn.id}
+                  turn={turn}
+                  latest={turn.id === latestId}
+                  now={now}
+                />
+              ))
+            )}
+          </div>
         </div>
 
-        <div className="composer">
-          <textarea
+        <div className="composer-wrap">
+          <Composer
             value={input}
-            placeholder={running ? "等待当前任务结束…" : "给 Agent 一个任务（Enter 发送，Shift+Enter 换行）"}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                send();
-              }
-            }}
-            disabled={running}
-            rows={2}
+            running={running}
+            disabled={status !== "online"}
+            focusSignal={focusSignal}
+            placeholder={
+              status === "online"
+                ? "给 Nami 发送消息…"
+                : "正在连接本地服务…"
+            }
+            onChange={setInput}
+            onSend={sendMessage}
+            onAbort={abortRun}
           />
-          <button onClick={send} disabled={running || !input.trim()}>
-            发送
-          </button>
         </div>
       </main>
 
-      {approval && (
-        <div className="modal-overlay">
-          <div className="modal">
-            <div className="modal-head">
-              <h2>需要确认</h2>
-              <span className="modal-timeout">{Math.round(approval.timeoutMs / 1000)} 秒内有效</span>
-            </div>
-            <div className="modal-tool">{approval.name}</div>
-            <pre className="modal-args">{JSON.stringify(approval.args, null, 2)}</pre>
-
-            <input
-              className="modal-note"
-              value={note}
-              placeholder="拒绝原因（可选，例如：先列出来给我看）"
-              onChange={(event) => setNote(event.target.value)}
-            />
-
-            <div className="modal-actions">
-              <button className="primary" onClick={() => respondApproval("y")}>
-                允许本次
-              </button>
-              {approval.rememberable && (
-                <button onClick={() => respondApproval("a")}>本会话一直允许</button>
-              )}
-              <button className="danger" onClick={() => respondApproval("n")}>
-                拒绝
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {approval ? (
+        <ApprovalDialog
+          key={approval.requestId}
+          approval={approval}
+          note={approvalNote}
+          onNoteChange={setApprovalNote}
+          onRespond={respondApproval}
+        />
+      ) : null}
     </div>
   );
 }

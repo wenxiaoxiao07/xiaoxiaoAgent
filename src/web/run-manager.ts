@@ -39,8 +39,14 @@ export interface RunResult {
  */
 export class RunManager {
   private tail: Promise<void> = Promise.resolve();
+  private currentSessionId: string | null = null;
 
   constructor(private readonly sessionsRoot = defaultSessionsRoot(process.cwd())) {}
+
+  /** 正在执行的会话 id（没有运行时为 null）。 */
+  activeSessionId(): string | null {
+    return this.currentSessionId;
+  }
 
   run(sessionId: string | null, text: string, options: RunOptions): Promise<RunResult> {
     const task = this.tail.then(() => this.execute(sessionId, text, options));
@@ -97,6 +103,7 @@ export class RunManager {
       messageSeqs = [0, userEvent.seq];
     }
 
+    this.currentSessionId = activeId;
     options.onSession(activeId);
     options.onStarted?.(activeId, text);
 
@@ -120,6 +127,7 @@ export class RunManager {
       return { sessionId: activeId, ...result };
     } finally {
       store.close();
+      this.currentSessionId = null;
     }
   }
 }
