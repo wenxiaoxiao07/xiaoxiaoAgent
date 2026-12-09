@@ -10,12 +10,20 @@ import type {
 } from "../context/types.js";
 import { permission, type Ask } from "../permissions.js";
 import type { SessionStore } from "../session/store.js";
-import { execute, getSchemas } from "../tools/index.js";
+import type { ToolSet } from "../registry.js";
 
 /** 运行过程中向外抛的事件：CLI 打印，Web 通过 WebSocket 推送。 */
+export interface AgentToolCallRef {
+  id: string;
+  name: string;
+  source?: "builtin" | "mcp";
+  server?: string;
+  tool?: string;
+}
+
 export type AgentEvent =
   | { type: "step"; step: number }
-  | { type: "assistant"; content: string | null; toolCalls: Array<{ id: string; name: string }> }
+  | { type: "assistant"; content: string | null; toolCalls: AgentToolCallRef[] }
   | { type: "tool_start"; step: number; toolCallId: string; name: string; args: Record<string, unknown> }
   | { type: "tool_result"; step: number; toolCallId: string; name: string; result: string }
   | { type: "compaction"; tokensBefore: number; tokensAfter: number; degraded: boolean; messages: number }
@@ -30,6 +38,8 @@ export interface RunLoopOptions {
   systemPrompt: string;
   client: OpenAI;
   model: string;
+  /** 本轮可用的工具集：内置工具 + MCP 工具。 */
+  tools: ToolSet;
   /** 注入人工确认；不传则使用终端确认（CLI）。 */
   ask?: Ask;
   emit: (event: AgentEvent) => void;
@@ -55,10 +65,11 @@ async function request(
   client: OpenAI,
   model: string,
   messages: ChatMessage[],
+  tools: OpenAI.ChatCompletionTool[],
 ): Promise<OpenAI.ChatCompletion> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await client.chat.completions.create({ model, messages, tools: getSchemas() });
+      return await client.chat.completions.create({ model, messages, tools });
     } catch (error) {
       const status = (error as { status?: number }).status;
       const retryable = status === 429 || (typeof status === "number" && status >= 500);
@@ -84,6 +95,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
     systemPrompt,
     client,
     model,
+    tools,
     emit,
     signal,
     maxSteps,
@@ -97,6 +109,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
   const callCounts = new Map<string, number>();
 
   const summarize = createModelCompletion(client, model, summaryMaxTokens);
+  const schemas = tools.getSchemas();
 
   let lastUsage: TokenUsageInfo | undefined;
   let compactionFailures = 0;
@@ -111,7 +124,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
       if (contextEnabled) {
         const tokens = estimateContextTokens(messages, {
           usage: lastUsage,
-          extraChars: JSON.stringify(getSchemas()).length,
+          extraChars: JSON.stringify(schemas).length,
         });
 
         if (shouldCompact(tokens, contextConfig)) {
@@ -199,25 +212,35 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
 
       throwIfAborted(signal);
       const requestLength = messages.length;
-      const resp = await request(client, model, messages);
+      const resp = await request(client, model, messages, schemas);
       lastUsage = resp.usage?.prompt_tokens
         ? { promptTokens: resp.usage.prompt_tokens, messageCount: requestLength }
         : undefined;
 
       const msg = resp.choices[0].message;
-      const toolCalls = (msg.tool_calls ?? []).map((call) => ({
+      const storedCalls = (msg.tool_calls ?? []).map((call) => {
+        const meta = tools.describe(call.function.name);
+        return {
+          id: call.id,
+          name: call.function.name,
+          arguments: call.function.arguments,
+          ...(meta.source === "mcp"
+            ? { source: meta.source, server: meta.server, tool: meta.tool }
+            : {}),
+        };
+      });
+      const toolCalls = storedCalls.map((call) => ({
         id: call.id,
-        name: call.function.name,
+        name: call.name,
+        ...(call.source === "mcp"
+          ? { source: call.source, server: call.server, tool: call.tool }
+          : {}),
       }));
 
       store.append({
         type: "assistant_message",
         content: msg.content ?? null,
-        toolCalls: (msg.tool_calls ?? []).map((call) => ({
-          id: call.id,
-          name: call.function.name,
-          arguments: call.function.arguments,
-        })),
+        toolCalls: storedCalls,
       });
 
       messages.push({
@@ -254,7 +277,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
             store.append({ type: "tool_started", toolCallId: call.id, name });
             args = JSON.parse(rawArgs) as Record<string, unknown>;
             emit({ type: "tool_start", step, toolCallId: call.id, name, args });
-            result = await execute(name, args);
+            result = await tools.execute(name, args);
           }
         } catch (error: unknown) {
           result = `工具执行出错：${error instanceof Error ? error.message : String(error)}`;

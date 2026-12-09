@@ -1,10 +1,13 @@
 import type OpenAI from "openai";
-import { permission, type Risk } from "./permissions.js";
+import { permission, type Risk, type ToolMeta } from "./permissions.js";
 
 /**
  * 工具注册表（数据驱动）
  * - 每个工具 = 一份 schema（给模型看）+ 一个 run 函数（真正执行）
  * - 新增工具只需要 defineTool 一次，不用改主循环
+ *
+ * 运行时使用 ToolSet 注入：内置工具和 MCP 工具都注册进同一个 ToolSet，
+ * runLoop 不再直接依赖模块级全局表，权限 / 截断 / 错误兜底只有一份实现。
  */
 
 export type ToolArgs = Record<string, unknown>;
@@ -28,6 +31,8 @@ export interface ToolDef {
    * 典型用途：命令方言不对（Windows 上写 ls）、参数明显非法时，快速纠正模型。
    */
   preflight?: (args: ToolArgs) => string | null;
+  /** 工具来源；MCP 工具会带上 server / 原始工具名，供确认弹窗和轨迹展示。 */
+  meta?: ToolMeta;
 }
 
 /** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
@@ -35,8 +40,6 @@ export const MAX_OUTPUT_CHARS = 30_000;
 
 /** OpenAI 规定：工具名只能包含字母、数字、下划线和短横线，最长 64 */
 const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
-
-const registry = new Map<string, ToolDef>();
 
 export function truncateText(text: string, limit = MAX_OUTPUT_CHARS): string {
   if (text.length <= limit) return text;
@@ -47,11 +50,7 @@ export function truncateText(text: string, limit = MAX_OUTPUT_CHARS): string {
   );
 }
 
-/**
- * 注册一个工具。name 来自 schema.function.name，重复注册会直接抛错，
- * 这样工具名写错/撞名会在启动时就暴露，而不是等模型调用时才发现。
- */
-export function registerTool(def: ToolDef): ToolDef {
+function validateTool(def: ToolDef): string {
   const fn = def?.schema?.function;
   if (!fn || (def.schema as { type?: string }).type !== "function") {
     throw new Error("registerTool：schema 必须是 function 类型");
@@ -60,9 +59,6 @@ export function registerTool(def: ToolDef): ToolDef {
     throw new Error(
       `registerTool：工具名 "${fn.name}" 不合法，只能包含字母、数字、_、-，长度 1~64`
     );
-  }
-  if (registry.has(fn.name)) {
-    throw new Error(`registerTool：工具名重复 "${fn.name}"，请检查是否注册了两遍`);
   }
   if (typeof fn.description !== "string" || fn.description.trim() === "") {
     throw new Error(`registerTool：工具 "${fn.name}" 缺少 description，模型无法判断什么时候该用它`);
@@ -78,8 +74,111 @@ export function registerTool(def: ToolDef): ToolDef {
       `registerTool：工具 "${fn.name}" 的 parameters 必须是 JSON Schema 对象（type: "object"）`
     );
   }
-  registry.set(fn.name, def);
-  return def;
+  return fn.name;
+}
+
+/**
+ * 一次运行可用的工具集合。
+ * 内置工具从默认表复制进来，MCP 工具在连接成功后追加；
+ * 两者共享同一套 schema 输出、权限判定、preflight 与结果截断。
+ */
+export class ToolSet {
+  private readonly tools = new Map<string, ToolDef>();
+
+  register(def: ToolDef): ToolDef {
+    const name = validateTool(def);
+    if (this.tools.has(name)) {
+      throw new Error(`registerTool：工具名重复 "${name}"，请检查是否注册了两遍`);
+    }
+    this.tools.set(name, def);
+    return def;
+  }
+
+  define(def: ToolDef): ToolDef {
+    return this.register(def);
+  }
+
+  /** 给模型看的工具说明书列表 */
+  getSchemas(): OpenAI.ChatCompletionTool[] {
+    return [...this.tools.values()].map((tool) => tool.schema);
+  }
+
+  listTools(): string[] {
+    return [...this.tools.keys()];
+  }
+
+  hasTool(name: string): boolean {
+    return this.tools.has(name);
+  }
+
+  get(name: string): ToolDef | undefined {
+    return this.tools.get(name);
+  }
+
+  describe(name: string): ToolMeta {
+    return this.tools.get(name)?.meta ?? { source: "builtin" };
+  }
+
+  /**
+   * 统一执行入口：永远返回字符串，永远不抛异常。
+   * 内置工具、MCP 工具都走这里，权限 / 截断 / 异常兜底不会出现第二套。
+   */
+  async execute(name: string, args?: unknown): Promise<string> {
+    const tool = this.tools.get(name);
+    if (!tool) {
+      return `未知工具：${name}（可用工具：${this.listTools().join(", ") || "无"}）`;
+    }
+
+    if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args))) {
+      return `参数错误：${name} 的 arguments 必须是一个 JSON 对象`;
+    }
+
+    // 廉价的前置检查：不通过就直接返回纠正提示，不进入权限确认，也不执行
+    let preflight: string | null | undefined;
+    try {
+      preflight = tool.preflight?.((args ?? {}) as ToolArgs);
+    } catch (error: unknown) {
+      return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
+    }
+    if (preflight) return preflight;
+
+    // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
+    const decision = await permission.check(
+      name,
+      (args ?? {}) as ToolArgs,
+      tool.risk ?? "confirm",
+      tool.meta,
+    );
+    if (!decision.allowed) return decision.reason ?? "操作被拒绝";
+
+    try {
+      const result = await tool.run((args ?? {}) as ToolArgs);
+      return truncateText(typeof result === "string" ? result : String(result));
+    } catch (error: unknown) {
+      return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+}
+
+/** 进程级默认工具集：内置工具在 import 时注册到这里，脚本 / 检查直接用它。 */
+export const defaultToolSet = new ToolSet();
+
+/** 复制默认工具集，得到一次运行的可变工具集（之后可追加 MCP 工具）。 */
+export function createToolSet(source: ToolSet = defaultToolSet): ToolSet {
+  const set = new ToolSet();
+  for (const name of source.listTools()) {
+    const tool = source.get(name);
+    if (tool) set.register(tool);
+  }
+  return set;
+}
+
+/**
+ * 注册一个工具。name 来自 schema.function.name，重复注册会直接抛错，
+ * 这样工具名写错/撞名会在启动时就暴露，而不是等模型调用时才发现。
+ */
+export function registerTool(def: ToolDef): ToolDef {
+  return defaultToolSet.register(def);
 }
 
 /** 静态工具的写法：registerTool 的别名，语义更清楚 */
@@ -89,48 +188,18 @@ export function defineTool(def: ToolDef): ToolDef {
 
 /** 给模型看的工具说明书列表 */
 export function getSchemas(): OpenAI.ChatCompletionTool[] {
-  return [...registry.values()].map((t) => t.schema);
+  return defaultToolSet.getSchemas();
 }
 
 export function listTools(): string[] {
-  return [...registry.keys()];
+  return defaultToolSet.listTools();
 }
 
 export function hasTool(name: string): boolean {
-  return registry.has(name);
+  return defaultToolSet.hasTool(name);
 }
 
-/**
- * 统一执行入口：永远返回字符串，永远不抛异常。
- * 以后接 MCP 时，MCP 的工具只要先转成 ToolDef 注册进来，这里不需要改。
- */
+/** 统一执行入口（默认工具集）。 */
 export async function execute(name: string, args?: unknown): Promise<string> {
-  const tool = registry.get(name);
-  if (!tool) {
-    return `未知工具：${name}（可用工具：${listTools().join(", ") || "无"}）`;
-  }
-
-  if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args))) {
-    return `参数错误：${name} 的 arguments 必须是一个 JSON 对象`;
-  }
-
-  // 廉价的前置检查：不通过就直接返回纠正提示，不进入权限确认，也不执行
-  let preflight: string | null | undefined;
-  try {
-    preflight = tool.preflight?.((args ?? {}) as ToolArgs);
-  } catch (error: unknown) {
-    return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
-  }
-  if (preflight) return preflight;
-
-  // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
-  const decision = await permission.check(name, (args ?? {}) as ToolArgs, tool.risk ?? "confirm");
-  if (!decision.allowed) return decision.reason ?? "操作被拒绝";
-
-  try {
-    const result = await tool.run((args ?? {}) as ToolArgs);
-    return truncateText(typeof result === "string" ? result : String(result));
-  } catch (error: unknown) {
-    return `工具执行出错：${error instanceof Error ? error.message : String(error)}`;
-  }
+  return defaultToolSet.execute(name, args);
 }

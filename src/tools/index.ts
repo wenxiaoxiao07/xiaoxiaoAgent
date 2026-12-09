@@ -16,6 +16,9 @@ export {
   listTools,
   truncateText,
   MAX_OUTPUT_CHARS,
+  ToolSet,
+  defaultToolSet,
+  createToolSet,
 } from "../registry.js";
 export type { ToolArgs, ToolDef, ToolRun } from "../registry.js";
 export {

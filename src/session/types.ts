@@ -6,6 +6,10 @@ export interface ToolCallRecord {
   id: string;
   name: string;
   arguments: string;
+  /** 工具来源；旧会话没有这个字段，按内置工具处理。 */
+  source?: "builtin" | "mcp";
+  server?: string;
+  tool?: string;
 }
 
 export interface SessionStartPayload {

@@ -9,6 +9,7 @@ web/dist/
 web/.npm-cache/
 docs/
 .workbuddy/
+assert/
 
 # 忽略掉skills技能文件，用户需自定义技能
 skills/*

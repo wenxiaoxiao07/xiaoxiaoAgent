@@ -13,12 +13,25 @@ import { stdin, stdout } from "node:process";
 export type Risk = "safe" | "confirm" | "deny";
 export type AskResult = "y" | "n" | "a";
 
+/** 工具来源：内置工具 / MCP Server。确认弹窗和轨迹展示都靠它区分。 */
+export interface ToolMeta {
+  source: "builtin" | "mcp";
+  /** MCP Server 名 */
+  server?: string;
+  /** MCP Server 内的原始工具名 */
+  tool?: string;
+}
+
 export interface AskOutcome {
   answer: AskResult;
   note?: string;
 }
 
-export type Ask = (name: string, args: Record<string, unknown>) => Promise<AskOutcome>;
+export type Ask = (
+  name: string,
+  args: Record<string, unknown>,
+  meta?: ToolMeta,
+) => Promise<AskOutcome>;
 
 export interface Decision {
   allowed: boolean;
@@ -181,7 +194,8 @@ export class PermissionManager {
   async check(
     name: string,
     args: Record<string, unknown>,
-    risk: Risk = "confirm"
+    risk: Risk = "confirm",
+    meta?: ToolMeta,
   ): Promise<Decision> {
     // 第 1 关：硬规则，人也无法放行
     const hard = this.hardLimit(name, args);
@@ -198,7 +212,7 @@ export class PermissionManager {
     // 第 3 关：人工确认（或无人值守预授权）
     if (this.autoApprove) return { allowed: true };
 
-    const { answer, note } = await this.ask(name, args);
+    const { answer, note } = await this.ask(name, args, meta);
     if (answer === "a" && REMEMBERABLE.has(name)) {
       this.alwaysAllowed.add(name);
       return { allowed: true };
