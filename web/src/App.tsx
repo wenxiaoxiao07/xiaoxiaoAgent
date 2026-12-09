@@ -3,6 +3,7 @@ import type {
   AgentEvent,
   ApprovalRequest,
   ConnectionStatus,
+  McpSnapshot,
   SessionSummary,
   TimelineTurn,
 } from "./types";
@@ -24,6 +25,16 @@ function asRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
+function asToolMeta(value: unknown): ApprovalRequest["meta"] | undefined {
+  const record = asRecord(value);
+  if (record.source !== "mcp" && record.source !== "builtin") return undefined;
+  return {
+    source: record.source,
+    server: typeof record.server === "string" ? record.server : undefined,
+    tool: typeof record.tool === "string" ? record.tool : undefined,
+  };
+}
+
 function asSessions(value: unknown): SessionSummary[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is SessionSummary => {
@@ -36,6 +47,35 @@ function asSessions(value: unknown): SessionSummary[] {
       typeof record.messageCount === "number"
     );
   });
+}
+
+function asMcp(value: unknown): McpSnapshot | null {
+  const record = asRecord(value);
+  if (!Array.isArray(record.servers)) return null;
+  const states = new Set(["disabled", "connecting", "ready", "error", "closed"]);
+  const servers = record.servers
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    .filter(
+      (item) =>
+        typeof item.name === "string" &&
+        states.has(String(item.state)) &&
+        (item.transport === "stdio" || item.transport === "streamable-http"),
+    )
+    .map((item) => ({
+      name: String(item.name),
+      state: String(item.state) as McpSnapshot["servers"][number]["state"],
+      transport: item.transport as "stdio" | "streamable-http",
+      toolCount: typeof item.toolCount === "number" ? item.toolCount : 0,
+      ...(typeof item.error === "string" ? { error: item.error } : {}),
+    }));
+  return {
+    configPath: asString(record.configPath),
+    ...(typeof record.configError === "string" ? { configError: record.configError } : {}),
+    warnings: Array.isArray(record.warnings)
+      ? record.warnings.filter((item): item is string => typeof item === "string")
+      : [],
+    servers,
+  };
 }
 
 function asTimeline(value: unknown): TimelineTurn[] {
@@ -71,6 +111,7 @@ export default function App() {
   const initialSession = useRef(new URLSearchParams(window.location.search).get("session"));
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [mcp, setMcp] = useState<McpSnapshot | null>(null);
   const [activeId, setActiveId] = useState<string | null>(initialSession.current);
   const [turns, setTurns] = useState<TimelineTurn[]>([]);
   const [input, setInput] = useState("");
@@ -132,6 +173,7 @@ export default function App() {
       case "hello": {
         applyStatus("online");
         setSessions(asSessions(message.sessions));
+        setMcp(asMcp(message.mcp));
         setApproval(null);
         if (activeIdRef.current) {
           setLoadingSession(true);
@@ -143,6 +185,10 @@ export default function App() {
       }
       case "sessions": {
         setSessions(asSessions(message.sessions));
+        break;
+      }
+      case "mcp_status": {
+        setMcp(asMcp(message.mcp));
         break;
       }
       case "session": {
@@ -216,6 +262,7 @@ export default function App() {
           sessionId: asString(message.sessionId),
           name: asString(message.name, "工具调用"),
           args: asRecord(message.args),
+          meta: asToolMeta(message.meta),
           rememberable: message.rememberable === true,
           timeoutMs:
             typeof message.timeoutMs === "number" && message.timeoutMs > 0
@@ -444,6 +491,7 @@ export default function App() {
         activeId={activeId}
         runningSessionId={running ? activeId : null}
         status={status}
+        mcp={mcp}
         open={sidebarOpen}
         onNew={newChat}
         onSelect={selectSession}

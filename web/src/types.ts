@@ -10,6 +10,11 @@ export type ToolStatus = "pending" | "running" | "ok" | "error" | "denied";
 export interface TimelineTool {
   id: string;
   name: string;
+  /** mcp = 来自 MCP Server；内置工具 / 旧会话没有这个字段。 */
+  source?: "builtin" | "mcp";
+  server?: string;
+  /** MCP Server 内的原始工具名 */
+  tool?: string;
   /** 工具入参 JSON（美化后） */
   args: string;
   result?: string;
@@ -51,7 +56,13 @@ export type AgentEvent =
   | {
       type: "assistant";
       content: string | null;
-      toolCalls: Array<{ id: string; name: string }>;
+      toolCalls: Array<{
+        id: string;
+        name: string;
+        source?: "builtin" | "mcp";
+        server?: string;
+        tool?: string;
+      }>;
     }
   | {
       type: "tool_start";
@@ -78,6 +89,11 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   rememberable: boolean;
   timeoutMs: number;
+  meta?: {
+    source: "builtin" | "mcp";
+    server?: string;
+    tool?: string;
+  };
 }
 
 export type ConnectionStatus = "connecting" | "online" | "offline";
@@ -85,6 +101,23 @@ export type ConnectionStatus = "connecting" | "online" | "offline";
 export interface SessionDetail {
   sessionId: string;
   timeline: TimelineTurn[];
+}
+
+export type McpServerState = "disabled" | "connecting" | "ready" | "error" | "closed";
+
+export interface McpServerStatus {
+  name: string;
+  state: McpServerState;
+  transport: "stdio" | "streamable-http";
+  toolCount: number;
+  error?: string;
+}
+
+export interface McpSnapshot {
+  configPath: string;
+  configError?: string;
+  warnings: string[];
+  servers: McpServerStatus[];
 }
 
 export interface ServerMessage {

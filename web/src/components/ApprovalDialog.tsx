@@ -55,6 +55,11 @@ export function ApprovalDialog({ approval, note, onNoteChange, onRespond }: Appr
     icon: "wrench" as IconName,
     hint: "调用工具",
   };
+  const isMcp = approval.meta?.source === "mcp";
+  const title = isMcp ? (approval.meta?.tool ?? approval.name) : meta.title;
+  const hint = isMcp
+    ? `来自 MCP Server「${approval.meta?.server ?? "unknown"}」的工具调用`
+    : meta.hint;
   const args = approval.args ?? {};
   const path = typeof args.path === "string" ? args.path : "";
   const command = typeof args.command === "string" ? args.command : "";
@@ -74,7 +79,7 @@ export function ApprovalDialog({ approval, note, onNoteChange, onRespond }: Appr
           </span>
           <div className="approval-titles">
             <h2 id="approval-title">需要你的确认</h2>
-            <p>{meta.hint}</p>
+            <p>{hint}</p>
           </div>
           <span className={`approval-timer${remaining <= 10_000 ? " is-urgent" : ""}`}>
             <Icon name="clock" size={13} />
@@ -85,7 +90,9 @@ export function ApprovalDialog({ approval, note, onNoteChange, onRespond }: Appr
         <div className="approval-tool">
           <div className="approval-tool-head">
             <Icon name={meta.icon} size={15} />
-            <strong>{meta.title}</strong>
+            {isMcp ? <span className="approval-source">MCP</span> : null}
+            <strong>{title}</strong>
+            {isMcp && approval.meta?.server ? <code>{approval.meta.server}</code> : null}
             {path ? <code>{path}</code> : null}
             {skillName ? <code>{skillName}</code> : null}
           </div>

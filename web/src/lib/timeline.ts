@@ -32,7 +32,8 @@ export function toolStatusFromResult(result: string): ToolStatus {
     result.startsWith("读取失败") ||
     result.startsWith("写入失败") ||
     result.startsWith("未知技能") ||
-    result.startsWith("参数错误")
+    result.startsWith("参数错误") ||
+    result.startsWith("[MCP 工具返回错误]")
   ) {
     return "error";
   }
@@ -77,7 +78,13 @@ export function applyStep(turn: TimelineTurn, index: number): TimelineTurn {
 export function applyAssistant(
   turn: TimelineTurn,
   content: string | null,
-  calls: ReadonlyArray<{ id: string; name: string }>,
+  calls: ReadonlyArray<{
+    id: string;
+    name: string;
+    source?: "builtin" | "mcp";
+    server?: string;
+    tool?: string;
+  }>,
 ): TimelineTurn {
   const text = content ?? "";
 
@@ -102,6 +109,9 @@ export function applyAssistant(
       existing.get(call.id) ?? {
         id: call.id,
         name: call.name,
+        ...(call.source ? { source: call.source } : {}),
+        ...(call.server ? { server: call.server } : {}),
+        ...(call.tool ? { tool: call.tool } : {}),
         args: "",
         status: "pending",
       },
@@ -251,7 +261,7 @@ export function applyAgentEvent(turn: TimelineTurn, event: AgentEvent): Timeline
 export interface ToolDisplay {
   title: string;
   subtitle: string;
-  kind: "read" | "write" | "shell" | "skill" | "other";
+  kind: "read" | "write" | "shell" | "skill" | "mcp" | "other";
 }
 
 function firstString(args: Record<string, unknown>): string {
@@ -275,6 +285,13 @@ export function describeTool(tool: TimelineTool): ToolDisplay {
     args = {};
   }
 
+  if (tool.source === "mcp") {
+    return {
+      title: tool.tool ?? tool.name,
+      subtitle: clip(tool.server ? `${tool.server} · ${firstString(args)}` : firstString(args), 90),
+      kind: "mcp",
+    };
+  }
   if (tool.name === "read_file") {
     return { title: "读取文件", subtitle: String(args.path ?? ""), kind: "read" };
   }

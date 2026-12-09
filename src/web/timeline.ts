@@ -13,6 +13,11 @@ export type TimelineToolStatus = "pending" | "running" | "ok" | "error" | "denie
 export interface TimelineTool {
   id: string;
   name: string;
+  /** mcp = 来自 MCP Server；旧会话没有该字段，按内置工具展示。 */
+  source?: "builtin" | "mcp";
+  server?: string;
+  /** MCP Server 内的原始工具名 */
+  tool?: string;
   /** 工具入参的原始 JSON 字符串（美化后） */
   args: string;
   result?: string;
@@ -67,7 +72,8 @@ export function toolStatusFromResult(result: string): TimelineToolStatus {
     result.startsWith("读取失败") ||
     result.startsWith("写入失败") ||
     result.startsWith("未知技能") ||
-    result.startsWith("参数错误")
+    result.startsWith("参数错误") ||
+    result.startsWith("[MCP 工具返回错误]")
   ) {
     return "error";
   }
@@ -130,6 +136,9 @@ export function buildTimeline(
           tools: calls.map((call) => ({
             id: call.id,
             name: call.name,
+            ...(call.source ? { source: call.source } : {}),
+            ...(call.server ? { server: call.server } : {}),
+            ...(call.tool ? { tool: call.tool } : {}),
             args: prettyJson(call.arguments),
             status: "pending" as const,
           })),

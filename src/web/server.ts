@@ -10,6 +10,7 @@ import {
   readEventsFile,
   replaySession,
 } from "../session/index.js";
+import { McpManager } from "../mcp/manager.js";
 import { ApprovalBroker } from "./approvals.js";
 import { RunManager } from "./run-manager.js";
 import { buildTimeline } from "./timeline.js";
@@ -20,7 +21,11 @@ const PORT = Number(process.env.NAMI_WEB_PORT ?? 5174) || 5174;
 const HOST = process.env.NAMI_WEB_HOST ?? "127.0.0.1";
 const DIST_DIR = resolve(process.cwd(), "web", "dist");
 const sessionsRoot = defaultSessionsRoot(process.cwd());
-const runs = new RunManager(sessionsRoot);
+const clients = new Set<WsConnection>();
+
+const mcp = new McpManager({ onChange: () => broadcastMcp() });
+await mcp.start();
+const runs = new RunManager(sessionsRoot, mcp);
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -194,6 +199,11 @@ const server = createServer((req, res) => {
     json(res, 200, { sessions: summarizeSessions() });
     return;
   }
+  if (url.pathname === "/api/mcp") {
+    // 只返回状态与工具数，不返回 env / headers，避免把 Token 暴露给浏览器。
+    json(res, 200, mcpSnapshot());
+    return;
+  }
   if (url.pathname.startsWith("/api/sessions/")) {
     const sessionId = url.pathname.slice("/api/sessions/".length);
     const session = loadSession(sessionId);
@@ -213,7 +223,37 @@ const server = createServer((req, res) => {
   serveStatic(url.pathname, res);
 });
 
-const clients = new Set<WsConnection>();
+function mcpSnapshot(): {
+  configPath: string;
+  configError?: string;
+  warnings: string[];
+  servers: Array<{
+    name: string;
+    state: string;
+    transport: string;
+    toolCount: number;
+    error?: string;
+  }>;
+} {
+  const diagnostics = mcp.getDiagnostics();
+  return {
+    configPath: diagnostics.configPath,
+    warnings: diagnostics.warnings,
+    ...(diagnostics.configError ? { configError: diagnostics.configError } : {}),
+    servers: diagnostics.servers.map((server) => ({
+      name: server.name,
+      state: server.state,
+      transport: server.transport,
+      toolCount: server.toolCount,
+      ...(server.error ? { error: server.error } : {}),
+    })),
+  };
+}
+
+function broadcastMcp(): void {
+  const message = { type: "mcp_status", mcp: mcpSnapshot() };
+  for (const client of clients) client.send(message);
+}
 
 function broadcastSessions(): void {
   const sessions = summarizeSessions();
@@ -238,6 +278,10 @@ attachWebSocket(server, "/ws", (connection) => {
     switch (message.type) {
       case "list_sessions": {
         connection.send({ type: "sessions", sessions: summarizeSessions() });
+        break;
+      }
+      case "get_mcp_status": {
+        connection.send({ type: "mcp_status", mcp: mcpSnapshot() });
         break;
       }
       case "open_session": {
@@ -271,7 +315,8 @@ attachWebSocket(server, "/ws", (connection) => {
         controller = abort;
         inflightSession = requestedId;
 
-        const ask: Ask = (name, args) => broker.askFor(inflightSession ?? "")(name, args);
+        const ask: Ask = (name, args, meta) =>
+          broker.askFor(inflightSession ?? "")(name, args, meta);
 
         runs
           .run(requestedId, text, {
@@ -343,11 +388,28 @@ attachWebSocket(server, "/ws", (connection) => {
     broker.cancelAll("WebSocket 连接已断开");
   });
 
-  connection.send({ type: "hello", sessions: summarizeSessions() });
+  connection.send({ type: "hello", sessions: summarizeSessions(), mcp: mcpSnapshot() });
 });
 
 server.listen(PORT, HOST, () => {
   console.log(`[web] http://${HOST}:${PORT}`);
   console.log("[web] 前端开发模式：cd web && npm run dev（默认代理到 5174）");
   console.log("[web] 生产模式：npm run web:build 后直接访问上面的地址");
+  const diagnostics = mcp.getDiagnostics();
+  if (diagnostics.configError) console.error(`[mcp] ${diagnostics.configError}`);
+  for (const server of diagnostics.servers) {
+    console.log(
+      `[mcp] ${server.name}: ${server.state}${server.toolCount ? `（${server.toolCount} 个工具）` : ""}${
+        server.error ? ` - ${server.error}` : ""
+      }`,
+    );
+  }
 });
+
+async function shutdown(): Promise<void> {
+  await mcp.shutdown().catch(() => undefined);
+  server.close();
+  process.exit(0);
+}
+process.once("SIGINT", () => void shutdown());
+process.once("SIGTERM", () => void shutdown());

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { REMEMBERABLE, type Ask, type AskOutcome } from "../permissions.js";
+import { REMEMBERABLE, type Ask, type AskOutcome, type ToolMeta } from "../permissions.js";
 
 interface PendingApproval {
   sessionId: string;
@@ -22,7 +22,7 @@ export class ApprovalBroker {
   ) {}
 
   askFor(sessionId: string): Ask {
-    return (name, args) =>
+    return (name, args, meta?: ToolMeta) =>
       new Promise<AskOutcome>((resolve) => {
         const requestId = randomUUID();
         const timer = setTimeout(() => {
@@ -44,6 +44,7 @@ export class ApprovalBroker {
           sessionId,
           name,
           args,
+          ...(meta ? { meta } : {}),
           rememberable: REMEMBERABLE.has(name),
           timeoutMs: this.timeoutMs,
         });

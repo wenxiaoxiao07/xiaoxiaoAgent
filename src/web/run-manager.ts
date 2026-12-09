@@ -9,6 +9,8 @@ import {
   createClient,
 } from "../agent/system.js";
 import type { ChatMessage, CompactionRecord } from "../context/types.js";
+import { createRuntimeToolSet } from "../mcp/adaptor.js";
+import type { McpManager } from "../mcp/manager.js";
 import { permission, type Ask } from "../permissions.js";
 import {
   SessionStore,
@@ -41,7 +43,10 @@ export class RunManager {
   private tail: Promise<void> = Promise.resolve();
   private currentSessionId: string | null = null;
 
-  constructor(private readonly sessionsRoot = defaultSessionsRoot(process.cwd())) {}
+  constructor(
+    private readonly sessionsRoot = defaultSessionsRoot(process.cwd()),
+    private readonly mcpManager?: McpManager,
+  ) {}
 
   /** 正在执行的会话 id（没有运行时为 null）。 */
   activeSessionId(): string | null {
@@ -108,6 +113,7 @@ export class RunManager {
     options.onStarted?.(activeId, text);
 
     try {
+      await this.mcpManager?.refreshAll();
       const result = await runLoop({
         store,
         messages,
@@ -116,6 +122,7 @@ export class RunManager {
         systemPrompt: SYSTEM_PROMPT,
         client: createClient(),
         model: MODEL,
+        tools: createRuntimeToolSet(this.mcpManager),
         ask: options.ask,
         emit: options.emit,
         ...(options.signal ? { signal: options.signal } : {}),

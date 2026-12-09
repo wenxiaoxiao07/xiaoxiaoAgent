@@ -28,6 +28,7 @@ const KIND_ICON: Record<string, IconName> = {
   write: "pencil",
   shell: "terminal",
   skill: "book",
+  mcp: "wrench",
   other: "wrench",
 };
 
@@ -69,6 +70,7 @@ function ToolRow({ tool }: { tool: TimelineTool }) {
         <span className={`tool-kind kind-${display.kind}`}>
           <Icon name={KIND_ICON[display.kind] ?? "wrench"} size={14} />
         </span>
+        {display.kind === "mcp" ? <span className="tool-source">MCP</span> : null}
         <span className="tool-title">{display.title}</span>
         {display.subtitle ? <code className="tool-subtitle">{display.subtitle}</code> : null}
         <span className="tool-tail">
