@@ -11,6 +11,8 @@ import {
   createClient,
 } from "./agent/system.js";
 import type { ChatMessage, CompactionRecord } from "./context/types.js";
+import { createRuntimeToolSet } from "./mcp/adaptor.js";
+import { McpManager } from "./mcp/manager.js";
 import {
   SessionStore,
   defaultSessionsRoot,
@@ -28,6 +30,7 @@ interface CliOptions {
   continueLatest: boolean;
   dryRun: boolean;
   yes: boolean;
+  mcpConfig?: string;
 }
 
 function parseCli(argv: string[]): CliOptions {
@@ -36,6 +39,7 @@ function parseCli(argv: string[]): CliOptions {
   let continueLatest = false;
   let dryRun = false;
   let yes = false;
+  let mcpConfig: string | undefined;
 
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -51,6 +55,12 @@ function parseCli(argv: string[]): CliOptions {
       dryRun = true;
     } else if (arg === "--yes" || arg === "-y") {
       yes = true;
+    } else if (arg === "--mcp-config") {
+      const file = argv[++index];
+      if (!file) throw new Error("--mcp-config 需要一个配置文件路径");
+      mcpConfig = file;
+    } else if (arg.startsWith("--mcp-config=")) {
+      mcpConfig = arg.slice("--mcp-config=".length);
     } else if (arg === "--help" || arg === "-h") {
       printUsage();
       process.exit(0);
@@ -61,7 +71,7 @@ function parseCli(argv: string[]): CliOptions {
     }
   }
 
-  return { task: parts.join(" ").trim(), resumeId, continueLatest, dryRun, yes };
+  return { task: parts.join(" ").trim(), resumeId, continueLatest, dryRun, yes, mcpConfig };
 }
 
 function printUsage(): void {
@@ -70,7 +80,8 @@ function printUsage(): void {
   npm run agent -- --continue                恢复最近的会话
   npm run agent -- --resume <会话ID>          恢复指定会话（可再跟一段任务）
   npm run agent -- --resume <会话ID> --dry-run 只查看会话状态，不调用模型
-  npm run agent -- --continue --yes          非交互环境下明确确认恢复`);
+  npm run agent -- --continue --yes          非交互环境下明确确认恢复
+  npm run agent -- --mcp-config <文件>       使用指定的 MCP 配置（必须在工作区外）`);
 }
 
 function lastText(messages: readonly ChatMessage[]): string {
@@ -262,7 +273,18 @@ export async function run(cli: CliOptions): Promise<void> {
     console.log(`[会话] ${store.sessionId}（恢复：npm run agent -- --resume ${store.sessionId}）`);
   }
 
+  const mcp = new McpManager();
+  await mcp.start();
+  for (const server of mcp.listServers()) {
+    console.log(
+      `[MCP] ${server.name}: ${server.state}${server.toolCount ? `（${server.toolCount} 个工具）` : ""}${
+        server.error ? ` - ${server.error}` : ""
+      }`,
+    );
+  }
+
   try {
+    await mcp.refreshAll();
     await runLoop({
       store,
       messages,
@@ -271,6 +293,7 @@ export async function run(cli: CliOptions): Promise<void> {
       systemPrompt: SYSTEM_PROMPT,
       client,
       model: MODEL,
+      tools: createRuntimeToolSet(mcp),
       emit: cliEmitter,
       maxSteps: MAX_STEPS,
       contextConfig: CONTEXT_CONFIG,
@@ -280,10 +303,12 @@ export async function run(cli: CliOptions): Promise<void> {
   } finally {
     closePrompt();
     store.close();
+    await mcp.shutdown().catch(() => undefined);
   }
 }
 
 const cli = parseCli(process.argv.slice(2));
+if (cli.mcpConfig) process.env.NAMI_MCP_CONFIG = cli.mcpConfig;
 run(cli).catch((error) => {
   const status = (error as { status?: number }).status;
   if (status === 401) {

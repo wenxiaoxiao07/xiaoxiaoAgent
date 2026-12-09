@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "servers": {
+    "fixture": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["scripts/fixtures/mcp-echo-server.mjs"],
+      "cwd": "${WORKSPACE}",
+      "risk": "confirm",
+      "timeoutMs": 60000,
+      "tools": {
+        "allow": ["echo", "big"],
+        "risk": {
+          "echo": "safe"
+        }
+      }
+    },
+    "remote": {
+      "type": "streamable-http",
+      "url": "https://example.com/mcp",
+      "enabled": false,
+      "headers": {
+        "Authorization": "Bearer ${MCP_REMOTE_TOKEN}"
+      }
+    }
+  }
+}
