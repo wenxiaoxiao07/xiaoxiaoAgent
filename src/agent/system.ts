@@ -1,9 +1,26 @@
 import OpenAI from "openai";
 import type { ContextConfig } from "../context/types.js";
 import { buildSkillIndex, getSkillWarnings } from "../skills/index.js";
+import { DEFAULT_REPEAT_MAX_TIMES, DEFAULT_REPEAT_WINDOW_STEPS } from "./repeat.js";
+
+/** 解析非负整数环境变量；非法或小于下限时回退默认值。 */
+function toInt(raw: string | undefined, fallback: number, min: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < min) return fallback;
+  return value;
+}
 
 export const MODEL = process.env.MODEL ?? "deepseek-chat";
 export const MAX_STEPS = Number(process.env.MAX_STEPS ?? 50) || 50;
+
+/** 重复调用检测：只看最近 N 步，窗口内同签名超过 M 次才判死循环。 */
+export const REPEAT_WINDOW_STEPS = toInt(
+  process.env.NAMI_REPEAT_WINDOW,
+  DEFAULT_REPEAT_WINDOW_STEPS,
+  0,
+);
+export const REPEAT_MAX_TIMES = toInt(process.env.NAMI_REPEAT_MAX, DEFAULT_REPEAT_MAX_TIMES, 1);
 
 const IS_WINDOWS = process.platform === "win32";
 const SHELL_NAME = IS_WINDOWS ? "cmd.exe" : (process.env.SHELL ?? "/bin/sh");

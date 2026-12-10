@@ -11,6 +11,12 @@ import type {
 import { permission, type Ask } from "../permissions.js";
 import type { SessionStore } from "../session/store.js";
 import type { ToolSet } from "../registry.js";
+import {
+  DEFAULT_REPEAT_MAX_TIMES,
+  DEFAULT_REPEAT_WINDOW_STEPS,
+  RepeatGuard,
+  callSignature,
+} from "./repeat.js";
 
 /** 运行过程中向外抛的事件：CLI 打印，Web 通过 WebSocket 推送。 */
 export interface AgentToolCallRef {
@@ -45,6 +51,10 @@ export interface RunLoopOptions {
   emit: (event: AgentEvent) => void;
   signal?: AbortSignal;
   maxSteps: number;
+  /** 重复调用检测的回溯窗口步数，默认 8；<= 0 关闭检测。 */
+  repeatWindowSteps?: number;
+  /** 窗口内同一签名允许的最大次数，默认 2。 */
+  repeatMaxTimes?: number;
   contextConfig: ContextConfig;
   contextEnabled: boolean;
   summaryMaxTokens: number;
@@ -106,7 +116,11 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
 
   void systemPrompt;
   let lastCompaction = options.lastCompaction;
-  const callCounts = new Map<string, number>();
+  // 只回溯最近若干步，避免长任务里间隔性的同参调用被误判成死循环。
+  const repeatGuard = new RepeatGuard({
+    windowSteps: options.repeatWindowSteps ?? DEFAULT_REPEAT_WINDOW_STEPS,
+    maxTimes: options.repeatMaxTimes ?? DEFAULT_REPEAT_MAX_TIMES,
+  });
 
   const summarize = createModelCompletion(client, model, summaryMaxTokens);
   const schemas = tools.getSchemas();
@@ -267,12 +281,15 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
         let result: string;
         let args: Record<string, unknown> = {};
         try {
-          const signature = `${name}:${rawArgs}`;
-          const times = (callCounts.get(signature) ?? 0) + 1;
-          callCounts.set(signature, times);
+          const { repeated, timesInWindow } = repeatGuard.check(
+            callSignature(name, rawArgs),
+            step,
+          );
 
-          if (times > 2) {
-            result = "重复调用：同样的工具和参数已经执行过了，请换一种方式，或者直接总结结果。";
+          if (repeated) {
+            result =
+              `重复调用：同样的工具和参数在最近 ${repeatGuard.windowSteps} 步内已执行 ${timesInWindow} 次。` +
+              "请换一种方式，或基于已有结果直接总结；若确实需要重新执行，请说明这次调用与之前的不同之处。";
           } else {
             store.append({ type: "tool_started", toolCallId: call.id, name });
             args = JSON.parse(rawArgs) as Record<string, unknown>;
