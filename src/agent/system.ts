@@ -3,7 +3,7 @@ import type { ContextConfig } from "../context/types.js";
 import { buildSkillIndex, getSkillWarnings } from "../skills/index.js";
 
 export const MODEL = process.env.MODEL ?? "deepseek-chat";
-export const MAX_STEPS = Number(process.env.MAX_STEPS ?? 20) || 20;
+export const MAX_STEPS = Number(process.env.MAX_STEPS ?? 50) || 50;
 
 const IS_WINDOWS = process.platform === "win32";
 const SHELL_NAME = IS_WINDOWS ? "cmd.exe" : (process.env.SHELL ?? "/bin/sh");
