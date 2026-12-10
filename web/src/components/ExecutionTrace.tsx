@@ -21,6 +21,7 @@ const STATUS_LABEL: Record<ToolStatus, string> = {
   ok: "完成",
   error: "失败",
   denied: "已拒绝",
+  blocked: "重复已跳过",
 };
 
 const KIND_ICON: Record<string, IconName> = {
@@ -41,9 +42,12 @@ function StatusDot({ status }: { status: ToolStatus }) {
       </span>
     );
   }
-  if (status === "error" || status === "denied") {
+  if (status === "error" || status === "denied" || status === "blocked") {
     return (
-      <span className={`tool-status-icon ${status === "denied" ? "is-denied" : "is-error"}`} aria-label={STATUS_LABEL[status]}>
+      <span
+        className={`tool-status-icon ${status === "denied" ? "is-denied" : status === "blocked" ? "is-blocked" : "is-error"}`}
+        aria-label={STATUS_LABEL[status]}
+      >
         <Icon name="x" size={12} />
       </span>
     );
@@ -90,7 +94,13 @@ function ToolRow({ tool }: { tool: TimelineTool }) {
           {tool.result !== undefined ? (
             <div className="tool-detail-block">
               <span className="tool-detail-label">结果</span>
-              <pre className={tool.status === "error" || tool.status === "denied" ? "is-error" : ""}>
+              <pre
+                className={
+                  tool.status === "error" || tool.status === "denied" || tool.status === "blocked"
+                    ? "is-error"
+                    : ""
+                }
+              >
                 {tool.result.trim() || "（空）"}
               </pre>
             </div>

@@ -24,6 +24,7 @@ export function startTurn(text: string): TimelineTurn {
 }
 
 export function toolStatusFromResult(result: string): ToolStatus {
+  if (result.startsWith("重复调用")) return "blocked";
   if (result.startsWith("用户拒绝了这次操作") || result.includes("权限")) return "denied";
   if (
     result.startsWith("工具执行出错") ||

@@ -14,7 +14,7 @@ function toInt(raw: string | undefined, fallback: number, min: number): number {
 export const MODEL = process.env.MODEL ?? "deepseek-chat";
 export const MAX_STEPS = Number(process.env.MAX_STEPS ?? 50) || 50;
 
-/** 重复调用检测：只看最近 N 步，窗口内同签名超过 M 次才判死循环。 */
+/** 重复调用检测：窗口步数 + 连续相同结果的次数阈值。 */
 export const REPEAT_WINDOW_STEPS = toInt(
   process.env.NAMI_REPEAT_WINDOW,
   DEFAULT_REPEAT_WINDOW_STEPS,

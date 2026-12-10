@@ -8,7 +8,7 @@ import type { SessionEvent } from "../session/types.js";
  * 历史回放与实时运行共用同一份前端数据结构，保证两边的展示一致。
  */
 
-export type TimelineToolStatus = "pending" | "running" | "ok" | "error" | "denied";
+export type TimelineToolStatus = "pending" | "running" | "ok" | "error" | "denied" | "blocked";
 
 export interface TimelineTool {
   id: string;
@@ -62,6 +62,9 @@ function timeOf(event: SessionEvent): number {
 
 /** 根据工具输出判断状态：权限拒绝、执行报错、正常完成。 */
 export function toolStatusFromResult(result: string): TimelineToolStatus {
+  if (result.startsWith("重复调用")) {
+    return "blocked";
+  }
   if (result.startsWith("用户拒绝了这次操作") || result.startsWith("拒绝访问")) {
     return "denied";
   }

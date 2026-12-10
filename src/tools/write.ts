@@ -21,6 +21,8 @@ export const writeFileTool = defineTool({
   },
 
   risk: "confirm",
+  // 成功写入说明任务有实际进展，允许重新跑之前用过的验证命令。
+  progress: true,
 
   async run({ path: p, content }) {
     const r = resolveInProject(p);

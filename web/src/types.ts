@@ -5,7 +5,7 @@ export interface SessionSummary {
   messageCount: number;
 }
 
-export type ToolStatus = "pending" | "running" | "ok" | "error" | "denied";
+export type ToolStatus = "pending" | "running" | "ok" | "error" | "denied" | "blocked";
 
 export interface TimelineTool {
   id: string;

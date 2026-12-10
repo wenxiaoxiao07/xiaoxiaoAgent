@@ -1101,6 +1101,11 @@ button {
   color: #d97706;
 }
 
+.tool-status-icon.is-blocked {
+  background: #eef2ff;
+  color: #6366f1;
+}
+
 .tool-status-icon.is-pending {
   width: 7px;
   height: 7px;

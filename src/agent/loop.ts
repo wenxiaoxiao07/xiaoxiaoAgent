@@ -9,13 +9,15 @@ import type {
   TokenUsageInfo,
 } from "../context/types.js";
 import { permission, type Ask } from "../permissions.js";
-import type { SessionStore } from "../session/store.js";
 import type { ToolSet } from "../registry.js";
+import type { SessionStore } from "../session/store.js";
 import {
   DEFAULT_REPEAT_MAX_TIMES,
   DEFAULT_REPEAT_WINDOW_STEPS,
   RepeatGuard,
   callSignature,
+  formatRepeatBlocked,
+  resultDigest,
 } from "./repeat.js";
 
 /** 运行过程中向外抛的事件：CLI 打印，Web 通过 WebSocket 推送。 */
@@ -51,9 +53,9 @@ export interface RunLoopOptions {
   emit: (event: AgentEvent) => void;
   signal?: AbortSignal;
   maxSteps: number;
-  /** 重复调用检测的回溯窗口步数，默认 8；<= 0 关闭检测。 */
+  /** 重复调用检测的回溯窗口步数，默认 13；<= 0 关闭检测。 */
   repeatWindowSteps?: number;
-  /** 窗口内同一签名允许的最大次数，默认 2。 */
+  /** 同一签名连续得到相同结果的次数阈值，默认 3。 */
   repeatMaxTimes?: number;
   contextConfig: ContextConfig;
   contextEnabled: boolean;
@@ -64,6 +66,40 @@ function abortedError(): Error {
   const error = new Error("用户取消了本次运行");
   error.name = "AbortError";
   return error;
+}
+
+/**
+ * 判断这次工具调用是否真的开始执行了。
+ * 权限拒绝、参数错误、未知工具等没有产生副作用，不应占用重复调用窗口。
+ */
+function wasExecuted(result: string): boolean {
+  return !(
+    result.startsWith("未知工具") ||
+    result.startsWith("参数错误") ||
+    result.startsWith("用户拒绝") ||
+    result.startsWith("拒绝访问") ||
+    result.startsWith("未执行") ||
+    result.startsWith("未知技能") ||
+    result.includes("禁止访问") ||
+    result.includes("被策略禁用")
+  );
+}
+
+/** 只有成功结果才代表任务有进展；失败命令重试仍应被重复检测覆盖。 */
+function isSuccessfulResult(result: string): boolean {
+  return !(
+    result.startsWith("工具执行出错") ||
+    result.startsWith("命令执行出错") ||
+    result.startsWith("命令超时") ||
+    result.startsWith("读取失败") ||
+    result.startsWith("写入失败") ||
+    result.startsWith("未知技能") ||
+    result.startsWith("参数错误") ||
+    result.startsWith("用户拒绝") ||
+    result.startsWith("拒绝访问") ||
+    result.startsWith("未执行") ||
+    result.startsWith("[MCP 工具返回错误]")
+  );
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -280,21 +316,33 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
 
         let result: string;
         let args: Record<string, unknown> = {};
+        const signature = callSignature(name, rawArgs);
         try {
-          const { repeated, timesInWindow } = repeatGuard.check(
-            callSignature(name, rawArgs),
-            step,
-          );
+          const check = repeatGuard.inspect(signature, step);
 
-          if (repeated) {
-            result =
-              `重复调用：同样的工具和参数在最近 ${repeatGuard.windowSteps} 步内已执行 ${timesInWindow} 次。` +
-              "请换一种方式，或基于已有结果直接总结；若确实需要重新执行，请说明这次调用与之前的不同之处。";
+          if (check.repeated) {
+            result = formatRepeatBlocked(check, repeatGuard.windowSteps, step);
           } else {
             store.append({ type: "tool_started", toolCallId: call.id, name });
             args = JSON.parse(rawArgs) as Record<string, unknown>;
             emit({ type: "tool_start", step, toolCallId: call.id, name, args });
             result = await tools.execute(name, args);
+
+            // 只把真正执行过的调用计入窗口；拒绝、参数错误不占用历史。
+            if (wasExecuted(result)) {
+              const digest = resultDigest(result);
+              const prior = repeatGuard.findPrior(signature, digest);
+              if (prior) {
+                result +=
+                  `\n\n[提示] 这次的结果与第 ${prior.step} 步完全相同，说明状态没有发生变化。`;
+              }
+              repeatGuard.record(signature, step, digest, result);
+              // 成功写入等有进展的操作推进状态水位，
+              // 让「改完再验证」不被判定成没有进展。
+              if (isSuccessfulResult(result) && tools.isProgressTool(name, args)) {
+                repeatGuard.markMutation(step, signature);
+              }
+            }
           }
         } catch (error: unknown) {
           result = `工具执行出错：${error instanceof Error ? error.message : String(error)}`;

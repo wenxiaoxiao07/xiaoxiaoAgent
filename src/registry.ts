@@ -14,6 +14,13 @@ export type ToolArgs = Record<string, unknown>;
 
 export type ToolRun = (args: ToolArgs) => Promise<string> | string;
 
+/**
+ * 是否有进展的判定：
+ * - 固定布尔值：整个工具都是有进展 / 都不是
+ * - 函数：按本次参数决定（如 run_shell 只有写文件类命令才算有进展）
+ */
+export type ProgressCheck = boolean | ((args: ToolArgs) => boolean);
+
 export interface ToolDef {
   /** OpenAI / DeepSeek 的 function calling 格式 */
   schema: OpenAI.ChatCompletionTool;
@@ -31,6 +38,12 @@ export interface ToolDef {
    * 典型用途：命令方言不对（Windows 上写 ls）、参数明显非法时，快速纠正模型。
    */
   preflight?: (args: ToolArgs) => string | null;
+  /**
+   * 成功执行后是否代表工作区状态发生了变化。
+   * runLoop 会据此推进重复检测的状态水位，避免「改完再验证」被误判成死循环。
+   * 写操作不确定时请给函数，按参数判断，避免把只读调用误标成有进展。
+   */
+  progress?: ProgressCheck;
   /** 工具来源；MCP 工具会带上 server / 原始工具名，供确认弹窗和轨迹展示。 */
   meta?: ToolMeta;
 }
@@ -113,6 +126,22 @@ export class ToolSet {
 
   get(name: string): ToolDef | undefined {
     return this.tools.get(name);
+  }
+
+  /**
+   * 该工具这次调用是否代表工作区状态已变化。
+   * 传入 args 才能支持按参数判断的工具（如 run_shell 里的写文件命令）。
+   */
+  isProgressTool(name: string, args: ToolArgs = {}): boolean {
+    const check = this.tools.get(name)?.progress;
+    if (check === undefined) return false;
+    if (typeof check === "boolean") return check;
+    try {
+      return check(args) === true;
+    } catch {
+      // 判定函数写错不应该影响主流程，保守地当作「没有进展」。
+      return false;
+    }
   }
 
   describe(name: string): ToolMeta {

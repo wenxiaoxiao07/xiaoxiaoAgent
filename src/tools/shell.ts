@@ -13,6 +13,219 @@ const UNIX_COMMAND_RE = new RegExp(
   "i"
 );
 
+/**
+ * 会改变工作区的命令头。
+ * 只在“命令头”位置匹配，避免把参数或文件名里的 md/copy 当成写操作。
+ */
+const WRITE_HEADS = new Set([
+  // Windows cmd
+  "copy",
+  "xcopy",
+  "robocopy",
+  "move",
+  "ren",
+  "rename",
+  "del",
+  "erase",
+  "rmdir",
+  "rd",
+  "mkdir",
+  "md",
+  "mklink",
+  "touch",
+  "attrib",
+  // Unix / Git Bash
+  "rm",
+  "cp",
+  "mv",
+  "ln",
+  "install",
+  "truncate",
+  "tee",
+  "dd",
+  "patch",
+  "chmod",
+  "chown",
+  "chgrp",
+  "rsync",
+]);
+
+const GIT_WRITE_SUBCOMMANDS = new Set([
+  "add",
+  "commit",
+  "restore",
+  "checkout",
+  "switch",
+  "reset",
+  "clean",
+  "stash",
+  "merge",
+  "rebase",
+  "pull",
+  "cherry-pick",
+  "revert",
+  "apply",
+  "am",
+  "mv",
+  "rm",
+]);
+
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const PACKAGE_WRITE_SUBCOMMANDS = new Set([
+  "i",
+  "install",
+  "add",
+  "remove",
+  "uninstall",
+  "un",
+  "update",
+  "upgrade",
+  "ci",
+  "dedupe",
+  "prune",
+  "rebuild",
+  "init",
+  "version",
+  "pack",
+]);
+const BUILD_SCRIPTS = new Set(["build", "web:build", "web:install", "prepare", "postinstall"]);
+const FORMATTERS = new Set(["prettier", "eslint", "tsc", "vitest"]);
+
+/**
+ * 把引号内的内容替换成空格，避免把字符串里的 `>`、`copy` 当成命令。
+ * 只处理单引号和双引号；命令本身不会因为丢失引号内容而改变命令头。
+ */
+function maskQuotedText(text: string): string {
+  let masked = "";
+  let quote: "'" | '"' | null = null;
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = null;
+      masked += " ";
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      masked += " ";
+      continue;
+    }
+    masked += char;
+  }
+  return masked;
+}
+
+/** 按 &&、||、;、| 拆分命令，逐个检查子命令。 */
+function splitSegments(text: string): string[] {
+  return maskQuotedText(text)
+    .split(/&&|\|\||[;|]/)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+/** 取子命令的 token；去掉 if (...) { ... } 这类包裹的前导括号。 */
+function segmentTokens(segment: string): string[] {
+  return segment
+    .replace(/^[([{]+/, "")
+    .replace(/[)\]}]+$/, "")
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+const NULL_REDIRECT_RE =
+  /(?:^|\s)(?:[0-9]?|&)>{1,2}\s*(?:\/dev\/null|nul|\$null)(?=$|\s|[|&;])/gi;
+
+/** 引号外出现 >、>>、2>、&> 才算是写文件；2>&1、>=、>nul 不算。 */
+function hasWriteRedirection(segment: string): boolean {
+  const withoutNull = segment.replace(NULL_REDIRECT_RE, " ");
+  return /(?:^|[^>])>{1,2}(?!&|=)/.test(withoutNull);
+}
+
+/** 取 git 子命令，跳过 -C/-c/--git-dir 等全局选项及其参数。 */
+function gitSubcommand(tokens: string[]): string | undefined {
+  let index = 1;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (token === "-C" || token === "-c" || token === "--git-dir" || token === "--work-tree") {
+      index += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      index += 1;
+      continue;
+    }
+    return token.toLowerCase();
+  }
+  return undefined;
+}
+
+/** 格式化/编译工具是否带写回参数。 */
+function hasFormatterWrite(tokens: string[]): boolean {
+  const index = tokens.findIndex((token) => FORMATTERS.has(token.toLowerCase()));
+  if (index === -1) return false;
+  const tool = tokens[index]!.toLowerCase();
+  const args = tokens.slice(index + 1).map((arg) => arg.toLowerCase());
+  if (tool === "prettier") return args.includes("--write");
+  if (tool === "eslint") return args.includes("--fix");
+  if (tool === "vitest") return args.includes("--update") || args.includes("-u");
+  // tsc 默认会写文件；仅 --noEmit / --showConfig 是只读。
+  return !args.includes("--noemit") && !args.includes("--showconfig");
+}
+
+/** 包管理器的安装/构建类子命令。 */
+function isPackageWrite(tokens: string[]): boolean {
+  const sub = tokens[1]?.toLowerCase();
+  if (!sub) return false;
+  if (PACKAGE_WRITE_SUBCOMMANDS.has(sub)) return true;
+  if (sub === "run") {
+    const script = tokens.slice(2).find((token) => !token.startsWith("-"));
+    return BUILD_SCRIPTS.has(script?.toLowerCase() ?? "");
+  }
+  if (sub === "exec" || sub === "dlx") return hasFormatterWrite(tokens.slice(2));
+  return false;
+}
+
+/** sed -i / perl -pi 原地修改。 */
+function isInPlaceEdit(tokens: string[]): boolean {
+  const head = tokens[0]?.toLowerCase();
+  if (head === "sed") {
+    return tokens.some(
+      (token) => token.startsWith("--in-place") || /^-[A-Za-z]*i/.test(token),
+    );
+  }
+  if (head === "perl") {
+    return tokens.some((token) => /^-[A-Za-z]*i/.test(token));
+  }
+  return false;
+}
+
+/**
+ * 这条命令是否改动了工作区。
+ * 只用于「有进展」判定，不影响权限确认——写操作本身仍要人工确认。
+ * 注意：node/python 等脚本内部的写操作无法从命令行静态识别，属于已知缺口。
+ */
+export function mutatesWorkspace(command: string): boolean {
+  const text = command.trim();
+  if (!text) return false;
+
+  for (const segment of splitSegments(text)) {
+    if (hasWriteRedirection(segment)) return true;
+
+    const tokens = segmentTokens(segment);
+    const head = tokens[0]?.toLowerCase();
+    if (!head) continue;
+
+    if (WRITE_HEADS.has(head)) return true;
+    if (head === "git" && GIT_WRITE_SUBCOMMANDS.has(gitSubcommand(tokens) ?? "")) return true;
+    if (PACKAGE_MANAGERS.has(head) && isPackageWrite(tokens)) return true;
+    if ((head === "npx" || head === "bunx") && hasFormatterWrite(tokens.slice(1))) return true;
+    if (FORMATTERS.has(head) && hasFormatterWrite(tokens)) return true;
+    if (isInPlaceEdit(tokens)) return true;
+    if (head === "find" && tokens.some((token) => token.toLowerCase() === "-delete")) return true;
+  }
+
+  return false;
+}
+
 export function detectUnixCommand(command: string): boolean {
   return UNIX_COMMAND_RE.test(command.trim());
 }
@@ -89,6 +302,12 @@ export const runShellTool = defineTool({
   },
 
   risk: "confirm",
+
+  // 命令里带写操作（重定向、git commit、npm install 等）才算有进展，
+  // 否则「改完再用 run_shell 验证」会被重复检测误拦。
+  progress(args) {
+    return typeof args.command === "string" && mutatesWorkspace(args.command);
+  },
 
   preflight(args) {
     return typeof args.command === "string" ? unixMismatchHint(args.command) : null;
