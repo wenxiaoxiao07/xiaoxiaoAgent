@@ -19,6 +19,7 @@ export type IconName =
   | "sparkles"
   | "book"
   | "menu"
+  | "list"
   | "copy"
   | "clock"
   | "alert"
@@ -60,6 +61,12 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+  list: (
+    <>
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <path d="M4 6h.01M4 12h.01M4 18h.01" />
+    </>
+  ),
   copy: (
     <>
       <rect x="9" y="9" width="12" height="12" rx="2" />

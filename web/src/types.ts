@@ -43,6 +43,7 @@ export interface TimelineNotice {
 export interface TimelineTurn {
   id: string;
   user: string;
+  hiddenUser?: boolean;
   startedAt: number;
   finishedAt?: number;
   steps: TimelineStep[];
@@ -80,6 +81,7 @@ export type AgentEvent =
       messages: number;
     }
   | { type: "done"; reply: string; steps: number }
+  | { type: "plan_state"; plan: Plan }
   | { type: "max_steps"; steps: number };
 
 export interface ApprovalRequest {
@@ -103,9 +105,57 @@ export interface ApprovalRequest {
 
 export type ConnectionStatus = "connecting" | "online" | "offline";
 
+export type PlanStatus =
+  | "draft"
+  | "submitted"
+  | "approved"
+  | "executing"
+  | "completed"
+  | "blocked"
+  | "abandoned";
+
+export type PlanStepStatus =
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "failed"
+  | "blocked";
+
+export interface PlanStep {
+  id: string;
+  title: string;
+  detail?: string;
+  status: PlanStepStatus;
+  files: string[];
+  commands?: string[];
+  acceptance: string;
+  risk?: string;
+  dependsOn?: string[];
+  evidence?: string[];
+  blockedReason?: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface Plan {
+  planId: string;
+  sessionId: string;
+  parentPlanId?: string;
+  goal: string;
+  assumptions: string[];
+  steps: PlanStep[];
+  status: PlanStatus;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+  approvedAt?: string;
+  rejectedReason?: string;
+}
+
 export interface SessionDetail {
   sessionId: string;
   timeline: TimelineTurn[];
+  plan?: Plan;
 }
 
 export type McpServerState = "disabled" | "connecting" | "ready" | "error" | "closed";

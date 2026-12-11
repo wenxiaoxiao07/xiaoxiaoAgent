@@ -13,6 +13,7 @@ import {
 import { McpManager } from "../mcp/manager.js";
 import { ApprovalBroker } from "./approvals.js";
 import { RunManager } from "./run-manager.js";
+import type { RunMode } from "./run-manager.js";
 import { buildTimeline } from "./timeline.js";
 import { attachWebSocket, type WsConnection } from "./ws.js";
 
@@ -136,7 +137,12 @@ function toUiMessages(messages: readonly ChatMessage[]): UiMessage[] {
 
 function loadSession(
   sessionId: string,
-): { messages: ChatMessage[]; pending: unknown[]; timeline: ReturnType<typeof buildTimeline> } | null {
+): {
+  messages: ChatMessage[];
+  pending: unknown[];
+  timeline: ReturnType<typeof buildTimeline>;
+  plan?: import("../plan/types.js").Plan;
+} | null {
   if (!SESSION_ID_RE.test(sessionId)) return null;
   const path = join(sessionsRoot, sessionId, "events.jsonl");
   if (!existsSync(path)) return null;
@@ -146,6 +152,7 @@ function loadSession(
     messages: state.messages,
     pending: state.pending,
     timeline: buildTimeline(read.events, { live: runs.activeSessionId() === sessionId }),
+    ...(state.plan ? { plan: state.plan } : {}),
   };
 }
 
@@ -216,6 +223,7 @@ const server = createServer((req, res) => {
       messages: toUiMessages(session.messages),
       timeline: session.timeline,
       pending: session.pending,
+      ...(session.plan ? { plan: session.plan } : {}),
     });
     return;
   }
@@ -266,6 +274,75 @@ attachWebSocket(server, "/ws", (connection) => {
   let controller: AbortController | null = null;
   let inflightSession: string | null = null;
 
+  const startRun = (
+    requestedId: string | null,
+    text: string,
+    mode: RunMode,
+    hideUserMessage = false,
+  ): void => {
+    if (controller) {
+      connection.send({ type: "error", message: "上一个任务还没结束，请稍候或先中断。" });
+      return;
+    }
+    const abort = new AbortController();
+    controller = abort;
+    inflightSession = requestedId;
+
+    const ask: Ask = (name, args, meta) =>
+      broker.askFor(inflightSession ?? "")(name, args, meta);
+
+    runs
+      .run(requestedId, text, {
+        ask,
+        signal: abort.signal,
+        mode,
+        hideUserMessage,
+        onSession: (sessionId) => {
+          inflightSession = sessionId;
+          if (!requestedId) {
+            connection.send({ type: "session_created", sessionId, requestedId });
+          }
+        },
+        onStarted: (sessionId, userText, hidden) => {
+          connection.send({
+            type: "run_started",
+            sessionId,
+            text: userText,
+            hidden: Boolean(hidden),
+          });
+        },
+        emit: (event) => {
+          connection.send({
+            type: "agent_event",
+            sessionId: inflightSession,
+            event,
+          });
+        },
+      })
+      .then((result) => {
+        connection.send({
+          type: "run_finished",
+          sessionId: result.sessionId,
+          ok: true,
+          reply: result.reply,
+          steps: result.steps,
+          ...(result.plan ? { plan: result.plan } : {}),
+        });
+      })
+      .catch((error: unknown) => {
+        connection.send({
+          type: "run_finished",
+          sessionId: inflightSession,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        controller = null;
+        broadcastSessions();
+      });
+  };
+
   connection.onMessage((raw) => {
     let message: Record<string, unknown>;
     try {
@@ -298,68 +375,64 @@ attachWebSocket(server, "/ws", (connection) => {
           messages: toUiMessages(session.messages),
           timeline: session.timeline,
           pending: session.pending,
+          ...(session.plan ? { plan: session.plan } : {}),
         });
         break;
       }
       case "send_message": {
         const text = String(message.text ?? "").trim();
         if (!text) break;
-        if (controller) {
-          connection.send({ type: "error", message: "上一个任务还没结束，请稍候或先中断。" });
-          break;
-        }
-
         const requestedId =
           typeof message.sessionId === "string" && message.sessionId ? message.sessionId : null;
-        const abort = new AbortController();
-        controller = abort;
-        inflightSession = requestedId;
-
-        const ask: Ask = (name, args, meta) =>
-          broker.askFor(inflightSession ?? "")(name, args, meta);
-
-        runs
-          .run(requestedId, text, {
-            ask,
-            signal: abort.signal,
-            onSession: (sessionId) => {
-              inflightSession = sessionId;
-              if (!requestedId) {
-                connection.send({ type: "session_created", sessionId, requestedId });
-              }
-            },
-            onStarted: (sessionId, userText) => {
-              connection.send({ type: "run_started", sessionId, text: userText });
-            },
-            emit: (event) => {
-              connection.send({
-                type: "agent_event",
-                sessionId: inflightSession,
-                event,
-              });
-            },
-          })
-          .then((result) => {
-            connection.send({
-              type: "run_finished",
-              sessionId: result.sessionId,
-              ok: true,
-              reply: result.reply,
-              steps: result.steps,
-            });
-          })
-          .catch((error: unknown) => {
-            connection.send({
-              type: "run_finished",
-              sessionId: inflightSession,
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-          .finally(() => {
-            controller = null;
-            broadcastSessions();
-          });
+        const mode: RunMode = message.mode === "plan" ? "plan" : "chat";
+        startRun(requestedId, text, mode);
+        break;
+      }
+      case "resume_plan": {
+        const sessionId = String(message.sessionId ?? "");
+        const session = loadSession(sessionId);
+        if (!session?.plan) {
+          connection.send({ type: "error", message: "会话中没有可继续的计划" });
+          break;
+        }
+        if (session.plan.status !== "approved" && session.plan.status !== "executing") {
+          connection.send({ type: "error", message: "计划当前不可继续执行" });
+          break;
+        }
+        startRun(sessionId, "继续执行已批准的计划。", "execute", true);
+        break;
+      }
+      case "plan_decision": {        const sessionId = String(message.sessionId ?? "");
+        const planId = String(message.planId ?? "");
+        const revision = Number(message.revision ?? 0);
+        const decision = message.decision === "approved" ? "approved" : "rejected";
+        if (!sessionId || !planId || !Number.isInteger(revision)) {
+          connection.send({ type: "error", message: "计划审批参数不完整" });
+          break;
+        }
+        if (controller) {
+          connection.send({ type: "error", message: "任务执行中，暂时不能审批计划。" });
+          break;
+        }
+        const result = runs.decidePlan(
+          sessionId,
+          planId,
+          revision,
+          decision,
+          typeof message.reason === "string" ? message.reason : undefined,
+        );
+        connection.send({
+          type: "plan_decision_result",
+          sessionId,
+          ok: result.ok,
+          ...(result.plan ? { plan: result.plan } : {}),
+          ...(result.error ? { error: result.error } : {}),
+        });
+        if (result.ok && decision === "approved") {
+          startRun(sessionId, "执行已批准的计划。", "execute", true);
+        } else if (result.ok) {
+          broadcastSessions();
+        }
         break;
       }
       case "approval": {

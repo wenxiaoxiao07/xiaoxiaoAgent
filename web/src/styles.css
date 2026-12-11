@@ -1525,6 +1525,7 @@ button {
 
 .composer-box {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   padding: 7px 7px 7px 16px;
@@ -1550,6 +1551,54 @@ button {
 
 .composer-box.is-disabled {
   background: #fafbfc;
+}
+
+.composer-tools {
+  order: -1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 1px 4px 0 0;
+}
+
+.plan-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid #e2e6ef;
+  border-radius: 999px;
+  background: #f8f9fc;
+  color: #5b6475;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.plan-toggle:hover:not(:disabled) {
+  border-color: #c9d3ff;
+  color: var(--accent-strong);
+}
+
+.plan-toggle.is-on {
+  border-color: #c7d2fe;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.plan-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plan-mode-hint {
+  font-size: 10.5px;
+  color: #8b93a5;
 }
 
 .composer-box textarea {
@@ -1621,6 +1670,309 @@ button {
   padding: 0 6px;
   font-size: 10.5px;
   color: #a3aab8;
+}
+
+/* ---------------- 执行计划 ---------------- */
+
+.plan-card {
+  width: 100%;
+  max-width: 840px;
+  margin: 18px auto 4px;
+  padding: 16px 18px 14px;
+  border: 1px solid #dde3ef;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 18px rgba(17, 24, 39, 0.04);
+  animation: rise-in 0.2s ease;
+}
+
+.plan-card.is-submitted {
+  border-color: #c7d2fe;
+  box-shadow: 0 8px 26px rgba(77, 107, 254, 0.09);
+}
+
+.plan-card.is-blocked {
+  border-color: #f1d3c8;
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plan-card-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.plan-card-heading {
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-card-heading h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: #1f2430;
+}
+
+.plan-card-heading p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #8b93a5;
+}
+
+.plan-status {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #f2f4f8;
+  color: #6b7385;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.plan-status.is-submitted {
+  background: #eef2ff;
+  color: var(--accent-strong);
+}
+
+.plan-status.is-executing {
+  background: #fff7e8;
+  color: #b26a00;
+}
+
+.plan-status.is-completed {
+  background: #eaf7f0;
+  color: #19754b;
+}
+
+.plan-status.is-blocked {
+  background: #fdf0ec;
+  color: #b4472b;
+}
+
+.plan-goal {
+  margin: 12px 0 10px;
+  color: #2a3040;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.plan-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fdf6ee;
+  color: #8a5a1d;
+  font-size: 12px;
+}
+
+.plan-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 12px;
+  font-size: 10.5px;
+  color: #8b93a5;
+}
+
+.plan-progress-bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: #eef1f6;
+  overflow: hidden;
+}
+
+.plan-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+
+.plan-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid #eef1f6;
+}
+
+.plan-step {
+  display: flex;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid #f2f4f8;
+}
+
+.plan-step:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.plan-step-marker {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid #dfe4ee;
+  border-radius: 50%;
+  background: #fff;
+  color: #8b93a5;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.plan-step-marker.is-in_progress {
+  border-color: #b9c6ff;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.plan-step-marker.is-completed {
+  border-color: #bfe8d4;
+  background: #eaf7f0;
+  color: #19754b;
+}
+
+.plan-step-marker.is-failed,
+.plan-step-marker.is-blocked {
+  border-color: #f1d3c8;
+  background: #fdf0ec;
+  color: #b4472b;
+}
+
+.plan-step-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-step-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.plan-step-title strong {
+  color: #2a3040;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.plan-step-status {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #9aa1b1;
+}
+
+.plan-step-status.is-in_progress {
+  color: var(--accent-strong);
+}
+
+.plan-step-status.is-completed {
+  color: #19754b;
+}
+
+.plan-step-status.is-failed,
+.plan-step-status.is-blocked {
+  color: #b4472b;
+}
+
+.plan-step-detail,
+.plan-step-acceptance,
+.plan-step-files {
+  margin: 4px 0 0;
+  color: #6b7385;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.plan-step-acceptance {
+  color: #8b93a5;
+}
+
+.plan-step-files code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #f4f6fa;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #4b5565;
+}
+
+.plan-step-evidence {
+  margin: 5px 0 0;
+  padding-left: 16px;
+  color: #6b7385;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.plan-step-blocked {
+  margin: 5px 0 0;
+  color: #b4472b;
+  font-size: 11.5px;
+}
+
+.plan-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #eef1f6;
+}
+
+.plan-card-foot p {
+  margin: 0;
+  color: #8b93a5;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.plan-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.plan-actions .button {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #e2e6ef;
+  background: #fff;
+  color: #4b5565;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.plan-actions .button:hover {
+  background: #f7f8fb;
+}
+
+.plan-actions .button.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.plan-actions .button.primary:hover {
+  background: var(--accent-strong);
 }
 
 /* ---------------- 审批弹窗 ---------------- */

@@ -15,6 +15,10 @@ import { createRuntimeToolSet } from "../mcp/adaptor.js";
 import type { McpManager } from "../mcp/manager.js";
 import { PermissionManager, type Ask } from "../permissions.js";
 import { createDelegateTool } from "../subagents/delegate.js";
+import { PlanController } from "../plan/controller.js";
+import { buildExecutionPrompt, buildPlanModePrompt } from "../plan/prompt.js";
+import { addExecutionPlanTools, createPlanToolSet } from "../plan/toolset.js";
+import type { Plan } from "../plan/types.js";
 import {
   SessionStore,
   defaultSessionsRoot,
@@ -22,20 +26,27 @@ import {
   replaySession,
 } from "../session/index.js";
 
+export type RunMode = "chat" | "plan" | "execute";
+
 export interface RunOptions {
   ask: Ask;
+  /** chat = 普通对话；plan = 只读规划；execute = 执行已批准计划。 */
+  mode?: RunMode;
   emit: (event: AgentEvent) => void;
   signal?: AbortSignal;
   /** 拿到真正的 sessionId（新建会话时由 store 生成） */
   onSession: (sessionId: string) => void;
   /** 会话确定后、循环开始前触发（用于广播 run_started） */
-  onStarted?: (sessionId: string, text: string) => void;
+  onStarted?: (sessionId: string, text: string, hidden?: boolean) => void;
+  /** 执行已批准计划时写入内部指令，不在聊天记录里显示成用户消息。 */
+  hideUserMessage?: boolean;
 }
 
 export interface RunResult {
   sessionId: string;
   reply: string;
   steps: number;
+  plan?: Plan;
 }
 
 /**
@@ -65,6 +76,36 @@ export class RunManager {
     return task;
   }
 
+  /** 用户批准/拒绝计划；只写计划事件，不启动执行。 */
+  decidePlan(
+    sessionId: string,
+    planId: string,
+    revision: number,
+    decision: "approved" | "rejected",
+    reason?: string,
+  ): { ok: boolean; plan?: Plan; error?: string } {
+    if (!sessionId) return { ok: false, error: "缺少 sessionId" };
+    let opened;
+    try {
+      opened = SessionStore.open(sessionId, process.cwd(), this.sessionsRoot);
+    } catch (error: unknown) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    try {
+      const state = replaySession(opened.events, SYSTEM_PROMPT);
+      if (!state.plan) return { ok: false, error: "会话中没有计划" };
+      const controller = new PlanController(opened.store, sessionId, state.plan);
+      const result =
+        decision === "approved"
+          ? controller.approve(planId, revision)
+          : controller.reject(planId, revision, reason);
+      if (result !== "approved" && result !== "rejected") return { ok: false, error: result };
+      return { ok: true, ...(controller.current ? { plan: controller.current } : {}) };
+    } finally {
+      opened.store.close();
+    }
+  }
+
   private async execute(
     sessionId: string | null,
     text: string,
@@ -76,6 +117,7 @@ export class RunManager {
     let messages: ChatMessage[];
     let messageSeqs: number[];
     let lastCompaction: CompactionRecord | undefined;
+    let restoredPlan: Plan | undefined;
     let activeId = sessionId;
 
     if (activeId) {
@@ -85,6 +127,7 @@ export class RunManager {
       messages = state.messages;
       messageSeqs = state.messageSeqs;
       lastCompaction = state.lastCompaction;
+      restoredPlan = state.plan;
 
       for (const item of state.pending) {
         const content = pendingResultContent(item);
@@ -97,13 +140,21 @@ export class RunManager {
         messageSeqs.push(event.seq);
       }
 
-      const userEvent = store.append({ type: "user_message", content: text });
+      const userEvent = store.append({
+        type: "user_message",
+        content: text,
+        ...(options.hideUserMessage ? { hidden: true } : {}),
+      });
       messages.push({ role: "user", content: text });
       messageSeqs.push(userEvent.seq);
     } else {
       store = SessionStore.create(process.cwd(), this.sessionsRoot, { model: MODEL });
       activeId = store.sessionId;
-      const userEvent = store.append({ type: "user_message", content: text });
+      const userEvent = store.append({
+        type: "user_message",
+        content: text,
+        ...(options.hideUserMessage ? { hidden: true } : {}),
+      });
       messages = [
         { role: "system", content: SYSTEM_PROMPT },
         { role: "user", content: text },
@@ -113,31 +164,62 @@ export class RunManager {
 
     this.currentSessionId = activeId;
     options.onSession(activeId);
-    options.onStarted?.(activeId, text);
+    options.onStarted?.(activeId, text, options.hideUserMessage);
 
     const client = createClient();
+    const mode = options.mode ?? "chat";
 
     try {
-      // 先刷新 MCP 工具目录，再构建本轮工具集，避免漏掉刚连接的 Server。
-      await this.mcpManager?.refreshAll();
-      const tools = createRuntimeToolSet(this.mcpManager, permissions);
-      tools.register(
-        createDelegateTool({
-          parentPermission: permissions,
-          parentTools: tools,
-          client,
-          model: MODEL,
-          parentSessionId: activeId,
-          ...(options.signal ? { signal: options.signal } : {}),
-        }),
-      );
+      let controller: PlanController | undefined;
+      if (mode !== "chat") {
+        controller = new PlanController(store, activeId, restoredPlan, (plan) => {
+          options.emit({ type: "plan_state", plan });
+        });
+      }
+
+      let tools: ReturnType<typeof createRuntimeToolSet>;
+      let systemPrompt = SYSTEM_PROMPT;
+
+      if (mode === "plan") {
+        tools = createPlanToolSet(permissions, controller as PlanController);
+        systemPrompt = buildPlanModePrompt(SYSTEM_PROMPT);
+      } else {
+        // 先刷新 MCP 工具目录，再构建本轮工具集，避免漏掉刚连接的 Server。
+        await this.mcpManager?.refreshAll();
+        tools = createRuntimeToolSet(this.mcpManager, permissions);
+
+        if (mode === "execute") {
+          const currentPlan = controller?.current;
+          if (!currentPlan) throw new Error("计划不存在，无法执行");
+          if (currentPlan.status === "approved") controller?.startExecution();
+          else if (currentPlan.status !== "executing") {
+            throw new Error(`计划当前状态是 ${currentPlan.status}，不能执行`);
+          }
+          addExecutionPlanTools(tools, controller as PlanController);
+          systemPrompt = buildExecutionPrompt(
+            SYSTEM_PROMPT,
+            controller?.current ?? currentPlan,
+          );
+        } else {
+          tools.register(
+            createDelegateTool({
+              parentPermission: permissions,
+              parentTools: tools,
+              client,
+              model: MODEL,
+              parentSessionId: activeId,
+              ...(options.signal ? { signal: options.signal } : {}),
+            }),
+          );
+        }
+      }
 
       const result = await runLoop({
         store,
         messages,
         messageSeqs,
         ...(lastCompaction ? { lastCompaction } : {}),
-        systemPrompt: SYSTEM_PROMPT,
+        systemPrompt,
         client,
         model: MODEL,
         tools,
@@ -150,7 +232,11 @@ export class RunManager {
         contextEnabled: CONTEXT_ENABLED,
         summaryMaxTokens: SUMMARY_MAX_TOKENS,
       });
-      return { sessionId: activeId, ...result };
+      return {
+        sessionId: activeId,
+        ...result,
+        ...(controller?.current ? { plan: controller.current } : {}),
+      };
     } finally {
       store.close();
       this.currentSessionId = null;

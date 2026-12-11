@@ -47,6 +47,7 @@ export interface TimelineNotice {
 export interface TimelineTurn {
   id: string;
   user: string;
+  hiddenUser?: boolean;
   startedAt: number;
   finishedAt?: number;
   steps: TimelineStep[];
@@ -115,6 +116,7 @@ export function buildTimeline(
         turn = {
           id: `turn-${event.seq}`,
           user: event.content,
+          ...(event.hidden ? { hiddenUser: true } : {}),
           startedAt: timeOf(event),
           steps: [],
           answer: "",

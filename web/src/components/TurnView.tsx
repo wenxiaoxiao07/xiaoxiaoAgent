@@ -26,9 +26,11 @@ export function TurnView({ turn, latest, now }: TurnViewProps) {
 
   return (
     <article className="turn" id={`turn-${turn.id}`}>
-      <div className="turn-user">
-        <div className="user-bubble">{turn.user}</div>
-      </div>
+      {turn.hiddenUser ? null : (
+        <div className="turn-user">
+          <div className="user-bubble">{turn.user}</div>
+        </div>
+      )}
 
       <ExecutionTrace turn={turn} latest={latest} now={now} />
 

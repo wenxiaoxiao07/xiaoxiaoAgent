@@ -9,6 +9,7 @@ import type {
   TokenUsageInfo,
 } from "../context/types.js";
 import type { ToolSet } from "../registry.js";
+import type { Plan } from "../plan/types.js";
 import type { SessionEventSink } from "../session/types.js";
 import { isToolResultExecuted, isToolResultSuccess } from "../tools/result.js";
 import {
@@ -36,6 +37,7 @@ export type AgentEvent =
   | { type: "tool_result"; step: number; toolCallId: string; name: string; result: string }
   | { type: "compaction"; tokensBefore: number; tokensAfter: number; degraded: boolean; messages: number }
   | { type: "done"; reply: string; steps: number }
+  | { type: "plan_state"; plan: Plan }
   | { type: "max_steps"; steps: number };
 
 export interface RunLoopOptions {
@@ -342,6 +344,13 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
         messages.push({ role: "tool", tool_call_id: call.id, content: result });
         messageSeqs.push(resultEvent.seq);
         emit({ type: "tool_result", step, toolCallId: call.id, name, result });
+
+        // submit_plan / request_replan：动作完成即结束本轮，不再请求模型。
+        if (tools.endsRun(name)) {
+          store.append({ type: "run_end", reason: "plan_submitted" });
+          lastReply = result;
+          return { reply: lastReply, steps: step };
+        }
       }
     }
 

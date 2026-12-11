@@ -5,11 +5,14 @@ interface ComposerProps {
   value: string;
   running: boolean;
   disabled: boolean;
+  planMode?: boolean;
+  planLocked?: boolean;
   focusSignal?: number;
   placeholder?: string;
   onChange: (value: string) => void;
   onSend: () => void;
   onAbort: () => void;
+  onTogglePlan?: () => void;
 }
 
 const MAX_HEIGHT = 208;
@@ -18,11 +21,14 @@ export function Composer({
   value,
   running,
   disabled,
+  planMode = false,
+  planLocked = false,
   focusSignal = 0,
   placeholder,
   onChange,
   onSend,
   onAbort,
+  onTogglePlan,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const canSend = !disabled && !running && value.trim().length > 0;
@@ -48,14 +54,30 @@ export function Composer({
   return (
     <div className="composer">
       <div className={`composer-box${running ? " is-running" : ""}${disabled ? " is-disabled" : ""}`}>
+        <div className="composer-tools">
+          <button
+            type="button"
+            className={`plan-toggle${planMode ? " is-on" : ""}`}
+            onClick={onTogglePlan}
+            disabled={disabled || running || planLocked}
+            aria-pressed={planMode}
+            title={planMode ? "关闭规划模式" : "开启规划模式：只读调查并生成计划"}
+          >
+            <Icon name="list" size={13} />
+            规划
+          </button>
+          {planMode ? <span className="plan-mode-hint">只读调查 · 提交后需确认</span> : null}
+        </div>
         <textarea
           ref={textareaRef}
           value={value}
           rows={1}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={placeholder ?? "给 Nami 发送消息…"}
-          disabled={disabled}
+          placeholder={
+            planLocked ? "请先在上方批准或驳回计划…" : placeholder ?? "给 Nami 发送消息…"
+          }
+          disabled={disabled || planLocked}
           aria-label="消息输入框"
         />
         {running ? (
@@ -67,7 +89,7 @@ export function Composer({
             type="button"
             className="send-button"
             onClick={onSend}
-            disabled={!canSend}
+            disabled={!canSend || planLocked}
             aria-label="发送消息"
             title="发送 (Enter)"
           >

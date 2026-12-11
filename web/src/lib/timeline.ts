@@ -10,11 +10,12 @@ import type {
 let turnCounter = 0;
 
 /** 由用户消息开启一轮新的执行轨迹。 */
-export function startTurn(text: string): TimelineTurn {
+export function startTurn(text: string, hiddenUser = false): TimelineTurn {
   turnCounter += 1;
   return {
     id: `live-${Date.now()}-${turnCounter}`,
     user: text,
+    ...(hiddenUser ? { hiddenUser: true } : {}),
     startedAt: Date.now(),
     steps: [],
     answer: "",
@@ -262,7 +263,7 @@ export function applyAgentEvent(turn: TimelineTurn, event: AgentEvent): Timeline
 export interface ToolDisplay {
   title: string;
   subtitle: string;
-  kind: "read" | "write" | "shell" | "skill" | "mcp" | "delegate" | "other";
+  kind: "read" | "write" | "shell" | "skill" | "mcp" | "delegate" | "plan" | "other";
 }
 
 function firstString(args: Record<string, unknown>): string {
@@ -312,6 +313,16 @@ export function describeTool(tool: TimelineTool): ToolDisplay {
       subtitle: clip(String(args.reason ?? ""), 90),
       kind: "delegate",
     };
+  }
+  if (tool.name === "update_plan") {
+    return {
+      title: "更新计划",
+      subtitle: typeof args.revision === "number" ? `第 ${args.revision} 版` : "",
+      kind: "plan",
+    };
+  }
+  if (tool.name === "submit_plan") {
+    return { title: "提交计划", subtitle: "", kind: "plan" };
   }
   return { title: tool.name, subtitle: clip(firstString(args), 90), kind: "other" };
 }

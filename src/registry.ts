@@ -56,6 +56,8 @@ export interface ToolDef {
   readOnly?: boolean;
   /** true 表示只允许主 Agent 使用；子智能体工具集会过滤掉。 */
   mainOnly?: boolean;
+  /** true 表示这轮工具执行成功后应立即结束当前 run（如 submit_plan）。 */
+  endsRun?: boolean;
 }
 
 /** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
@@ -141,6 +143,16 @@ export class ToolSet {
 
   hasTool(name: string): boolean {
     return this.tools.has(name);
+  }
+
+  /** 执行该工具后是否要结束本轮（如提交计划、请求重规划）。 */
+  endsRun(name: string): boolean {
+    return this.tools.get(name)?.endsRun === true;
+  }
+
+  /** 移除工具；Plan Mode 用它把写工具从工具集中物理剔除。 */
+  remove(name: string): boolean {
+    return this.tools.delete(name);
   }
 
   get(name: string): ToolDef | undefined {

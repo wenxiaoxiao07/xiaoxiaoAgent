@@ -4,6 +4,7 @@ import type {
   ApprovalRequest,
   ConnectionStatus,
   McpSnapshot,
+  Plan,
   SessionSummary,
   TimelineTurn,
 } from "./types";
@@ -11,6 +12,7 @@ import { applyAgentEvent, finishTurn, startTurn } from "./lib/timeline";
 import { ApprovalDialog } from "./components/ApprovalDialog";
 import { Composer } from "./components/Composer";
 import { Icon } from "./components/Icon";
+import { PlanCard } from "./components/PlanCard";
 import { Sidebar } from "./components/Sidebar";
 import { TurnView } from "./components/TurnView";
 import { Welcome } from "./components/Welcome";
@@ -35,8 +37,13 @@ function asToolMeta(value: unknown): ApprovalRequest["meta"] | undefined {
   };
 }
 
-function asSessions(value: unknown): SessionSummary[] {
-  if (!Array.isArray(value)) return [];
+function asPlan(value: unknown): Plan | null {
+  const record = asRecord(value);
+  if (typeof record.planId !== "string" || !Array.isArray(record.steps)) return null;
+  return value as Plan;
+}
+
+function asSessions(value: unknown): SessionSummary[] {  if (!Array.isArray(value)) return [];
   return value.filter((item): item is SessionSummary => {
     if (!item || typeof item !== "object") return false;
     const record = item as Record<string, unknown>;
@@ -114,6 +121,8 @@ export default function App() {
   const [mcp, setMcp] = useState<McpSnapshot | null>(null);
   const [activeId, setActiveId] = useState<string | null>(initialSession.current);
   const [turns, setTurns] = useState<TimelineTurn[]>([]);
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [planMode, setPlanMode] = useState(false);
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
   const [loadingSession, setLoadingSession] = useState(Boolean(initialSession.current));
@@ -197,6 +206,8 @@ export default function App() {
         const timeline = asTimeline(message.timeline);
         applyActive(sessionId);
         setTurns(timeline);
+        setPlan(asPlan(message.plan));
+        setPlanMode(false);
         setLoadingSession(false);
         setApprovalNote("");
         setBanner(null);
@@ -209,6 +220,8 @@ export default function App() {
         if (!sessionId) break;
         applyActive(sessionId);
         setTurns([]);
+        setPlan(null);
+        setPlanMode(false);
         const text = lastSentRef.current ?? "";
         if (text) {
           setSessions((previous) =>
@@ -233,7 +246,7 @@ export default function App() {
         const text = asString(message.text);
         if (!sessionId || sessionId !== activeIdRef.current) break;
         setBanner(null);
-        setTurns((previous) => [...previous, startTurn(text)]);
+        setTurns((previous) => [...previous, startTurn(text, message.hidden === true)]);
         applyRunning(true);
         break;
       }
@@ -242,6 +255,10 @@ export default function App() {
         if (!sessionId || sessionId !== activeIdRef.current) break;
         const event = asRecord(message.event) as unknown as AgentEvent;
         if (!asString(event.type)) break;
+        if (event.type === "plan_state") {
+          setPlan(event.plan);
+          break;
+        }
         setTurns((previous) => {
           for (let index = previous.length - 1; index >= 0; index -= 1) {
             if (previous[index]?.status === "running") {
@@ -279,10 +296,21 @@ export default function App() {
         );
         break;
       }
+      case "plan_decision_result": {
+        const nextPlan = asPlan(message.plan);
+        if (nextPlan) setPlan(nextPlan);
+        if (message.ok !== true) {
+          setBanner(asString(message.error, "计划审批失败"));
+        }
+        break;
+      }
       case "run_finished": {
         const ok = message.ok === true;
         const error = asString(message.error);
         const sessionId = asString(message.sessionId);
+        const finishedPlan = asPlan(message.plan);
+        if (finishedPlan) setPlan(finishedPlan);
+        setPlanMode(false);
         awaitingStartRef.current = false;
         if (!sessionId || sessionId === activeIdRef.current) {
           setTurns((previous) => {
@@ -425,6 +453,8 @@ export default function App() {
     applyActive(id);
     stickToBottomRef.current = true;
     setTurns([]);
+    setPlan(null);
+    setPlanMode(false);
     setLoadingSession(true);
     setApproval(null);
     setBanner(null);
@@ -439,6 +469,8 @@ export default function App() {
     }
     applyActive(null);
     setTurns([]);
+    setPlan(null);
+    setPlanMode(false);
     setInput("");
     setApproval(null);
     setApprovalNote("");
@@ -456,7 +488,31 @@ export default function App() {
     awaitingStartRef.current = true;
     setInput("");
     stickToBottomRef.current = true;
-    sendRaw({ type: "send_message", sessionId: activeIdRef.current ?? undefined, text });
+    sendRaw({
+      type: "send_message",
+      sessionId: activeIdRef.current ?? undefined,
+      text,
+      mode: planMode ? "plan" : "chat",
+    });
+  };
+
+  const decidePlan = (decision: "approved" | "rejected") => {
+    if (!plan || runningRef.current) return;
+    setBanner(null);
+    sendRaw({
+      type: "plan_decision",
+      sessionId: activeIdRef.current,
+      planId: plan.planId,
+      revision: plan.revision,
+      decision,
+      ...(decision === "rejected" ? { reason: "用户驳回了计划" } : {}),
+    });
+  };
+
+  const resumePlan = () => {
+    if (!plan || runningRef.current || !activeIdRef.current) return;
+    setBanner(null);
+    sendRaw({ type: "resume_plan", sessionId: activeIdRef.current });
   };
 
   const abortRun = () => {
@@ -575,6 +631,15 @@ export default function App() {
                 />
               ))
             )}
+            {plan ? (
+              <PlanCard
+                plan={plan}
+                running={running}
+                onApprove={() => decidePlan("approved")}
+                onReject={() => decidePlan("rejected")}
+                onResume={resumePlan}
+              />
+            ) : null}
           </div>
         </div>
 
@@ -583,6 +648,13 @@ export default function App() {
             value={input}
             running={running}
             disabled={status !== "online"}
+            planMode={planMode}
+            planLocked={
+              plan !== null &&
+              (plan.status === "submitted" ||
+                plan.status === "approved" ||
+                plan.status === "executing")
+            }
             focusSignal={focusSignal}
             placeholder={
               status === "online"
@@ -592,6 +664,7 @@ export default function App() {
             onChange={setInput}
             onSend={sendMessage}
             onAbort={abortRun}
+            onTogglePlan={() => setPlanMode((value) => !value)}
           />
         </div>
       </main>

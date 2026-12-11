@@ -1,4 +1,5 @@
 import type { SummaryDoc } from "../context/types.js";
+import type { Plan } from "../plan/types.js";
 
 export const SESSION_SCHEMA_VERSION = 1;
 
@@ -21,6 +22,8 @@ export interface SessionStartPayload {
 export interface UserMessagePayload {
   type: "user_message";
   content: string;
+  /** 系统写入的执行指令（如“执行已批准的计划”），不在界面上显示为用户消息。 */
+  hidden?: boolean;
 }
 
 export interface AssistantMessagePayload {
@@ -55,8 +58,21 @@ export interface CompactionPayload {
 
 export interface RunEndPayload {
   type: "run_end";
-  reason: "completed" | "max_steps" | "error";
+  reason: "completed" | "max_steps" | "error" | "plan_submitted" | "plan_executed";
   error?: string;
+}
+
+export interface PlanSnapshotPayload {
+  type: "plan_snapshot";
+  plan: Plan;
+}
+
+export interface PlanDecisionPayload {
+  type: "plan_decision";
+  planId: string;
+  revision: number;
+  decision: "approved" | "rejected";
+  reason?: string;
 }
 
 export type SessionPayload =
@@ -66,6 +82,8 @@ export type SessionPayload =
   | ToolStartedPayload
   | ToolResultPayload
   | CompactionPayload
+  | PlanSnapshotPayload
+  | PlanDecisionPayload
   | RunEndPayload;
 
 export type SessionEvent = SessionPayload & {

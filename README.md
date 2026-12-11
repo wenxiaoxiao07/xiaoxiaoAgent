@@ -42,6 +42,21 @@ CLI 模式：`npm run agent`。
 - 主 Agent 派发子任务时，轨迹里会出现 `delegate_task` 卡片，展示每个子任务的类型、
   状态、步数、耗时、改动文件数与 trace 文件名；子任务写文件/执行命令的确认框会标注来源子智能体。
 
+## 规划模式
+
+输入框左下角的“规划”开关会把这一轮切换成只读规划：
+
+1. 规划阶段只注册 `read_file` / `list_dir` / `update_plan` / `submit_plan`，物理上无法写文件、
+   执行命令或调用 MCP；
+2. 模型先调查，再通过 `update_plan` 提交完整步骤（目标、步骤、验收、涉及文件、依赖、证据）；
+3. 计划以“待确认”卡片展示，必须由用户「批准并执行」或「驳回」；
+4. 批准后同一会话进入执行阶段，完整工具集重新加载，计划步骤状态通过 `update_plan` 更新；
+5. 执行中断后可在计划卡片上「继续执行」；已完成步骤不会重跑，审批/重规划都绑定 revision。
+
+计划持久化在会话事件里，刷新页面或重开历史会话都能恢复。设计细节见
+[docs/PLAN-MODE.md](docs/PLAN-MODE.md)；实现覆盖 `src/plan/`、会话事件、
+WebSocket 协议和前端计划卡片。
+
 ## 子智能体
 
 主 Agent 通过 `delegate_task` 派发子任务。它本身也是一个普通工具，走统一的 `ToolSet`、
@@ -173,6 +188,7 @@ src/
   tools/           内置工具、ToolSet、注册表
   mcp/             MCP 配置、stdio/HTTP 传输、连接管理、ToolSet 适配
   subagents/       explore/worker 运行时、调度、输出契约、delegate_task
+  plan/            规划模式：计划状态机、只读/执行工具集、update_plan/submit_plan
   permissions.ts   硬规则 + 风险分级 + 人工确认
   session/         会话/事件持久化与重放
   web/             HTTP/WS 服务、运行管理、时间线、审批

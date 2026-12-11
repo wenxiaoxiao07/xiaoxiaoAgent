@@ -1,5 +1,6 @@
 import { buildSummaryMessage } from "../context/messages.js";
 import type { ChatMessage, CompactionRecord } from "../context/types.js";
+import type { Plan } from "../plan/types.js";
 import type { PendingToolCall, SessionEvent } from "./types.js";
 
 export interface ReplayState {
@@ -8,6 +9,8 @@ export interface ReplayState {
   messageSeqs: number[];
   pending: PendingToolCall[];
   lastCompaction?: CompactionRecord;
+  /** 最近一次计划快照；旧会话没有。 */
+  plan?: Plan;
 }
 
 /** 把事件流重放成消息数组；compaction 事件会替换掉被覆盖的历史。 */
@@ -19,6 +22,7 @@ export function replaySession(events: readonly SessionEvent[], systemPrompt: str
   const results = new Set<string>();
   let lastAssistantCalls: Array<{ id: string; name: string }> = [];
   let lastCompaction: CompactionRecord | undefined;
+  let plan: Plan | undefined;
 
   for (const event of events) {
     switch (event.type) {
@@ -93,6 +97,14 @@ export function replaySession(events: readonly SessionEvent[], systemPrompt: str
         break;
       }
 
+      case "plan_snapshot":
+        plan = event.plan;
+        break;
+
+      case "plan_decision":
+        // 计划快照已包含批准/拒绝后的状态；决策事件只用于审计与旧版本兼容。
+        break;
+
       default:
         break;
     }
@@ -108,7 +120,7 @@ export function replaySession(events: readonly SessionEvent[], systemPrompt: str
     });
   }
 
-  return { messages, messageSeqs, pending, ...(lastCompaction ? { lastCompaction } : {}) };
+  return { messages, messageSeqs, pending, ...(lastCompaction ? { lastCompaction } : {}), ...(plan ? { plan } : {}) };
 }
 
 /** 崩溃恢复时补的合成工具结果：只给模型状态，不替它重试。 */

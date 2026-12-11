@@ -31,6 +31,7 @@ const KIND_ICON: Record<string, IconName> = {
   skill: "book",
   mcp: "wrench",
   delegate: "sparkles",
+  plan: "list",
   other: "wrench",
 };
 
