@@ -42,6 +42,7 @@ export const SYSTEM_PROMPT = [
   "- 读取文件内容优先用 read_file（只读、不需要确认），不要用 cat/type 读文件；写文件用 write_file。",
   "- run_shell 只用于构建、测试、运行程序、git 等必须执行命令的场景。",
   "- 工具失败时不要凭空猜测项目内容：换正确工具或当前平台的写法重试，或说明失败原因。",
+  "- 需要并行调查大量文件、或要把一段独立工作隔离出主上下文时，可以用 delegate_task 派子智能体：explore 只读并行，worker 可写文件/跑命令但串行。子智能体看不到当前对话，任务必须自包含；worker 必须给 scope 和 acceptance，每轮最多 4 个；子智能体只有一层。小任务直接自己做，不要为了用而用。",
   ...(SKILL_INDEX ? ["", SKILL_INDEX] : []),
 ].join("\n");
 

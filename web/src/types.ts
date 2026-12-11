@@ -93,6 +93,11 @@ export interface ApprovalRequest {
     source: "builtin" | "mcp";
     server?: string;
     tool?: string;
+    agent?: {
+      id: string;
+      role: "main" | "explore" | "worker";
+      goal?: string;
+    };
   };
 }
 

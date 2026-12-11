@@ -14,6 +14,8 @@ import {
 } from "./agent/system.js";
 import type { ChatMessage, CompactionRecord } from "./context/types.js";
 import { createRuntimeToolSet } from "./mcp/adaptor.js";
+import { PermissionManager } from "./permissions.js";
+import { createDelegateTool } from "./subagents/delegate.js";
 import { McpManager } from "./mcp/manager.js";
 import {
   SessionStore,
@@ -287,6 +289,17 @@ export async function run(cli: CliOptions): Promise<void> {
 
   try {
     await mcp.refreshAll();
+    const permissions = new PermissionManager();
+    const tools = createRuntimeToolSet(mcp, permissions);
+    tools.register(
+      createDelegateTool({
+        parentPermission: permissions,
+        parentTools: tools,
+        client,
+        model: MODEL,
+        parentSessionId: store.sessionId,
+      }),
+    );
     await runLoop({
       store,
       messages,
@@ -295,7 +308,7 @@ export async function run(cli: CliOptions): Promise<void> {
       systemPrompt: SYSTEM_PROMPT,
       client,
       model: MODEL,
-      tools: createRuntimeToolSet(mcp),
+      tools,
       emit: cliEmitter,
       maxSteps: MAX_STEPS,
       repeatWindowSteps: REPEAT_WINDOW_STEPS,

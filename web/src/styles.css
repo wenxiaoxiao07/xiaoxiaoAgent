@@ -2051,3 +2051,198 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 子智能体派发卡片 */
+.delegate-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.delegate-reason {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f7f8fc;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.delegate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.delegate-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid #edf0f5;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.delegate-type {
+  flex: none;
+  margin-top: 1px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #eef2ff;
+  color: #5b6ee8;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.delegate-row.is-worker .delegate-type {
+  background: #f3edff;
+  color: #7c5bd6;
+}
+
+.delegate-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.delegate-body strong {
+  display: block;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.delegate-body p {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.delegate-body p.delegate-error {
+  color: var(--danger);
+}
+
+.delegate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.delegate-meta code {
+  max-width: 220px;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f5f6fa;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegate-status {
+  flex: none;
+  margin-top: 1px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f3f7;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.delegate-status.is-completed {
+  background: #e9f8ef;
+  color: #178a4c;
+}
+
+.delegate-status.is-partial,
+.delegate-status.is-needs_context {
+  background: #fff6e5;
+  color: #a96a00;
+}
+
+.delegate-status.is-failed,
+.delegate-status.is-error,
+.delegate-status.is-denied,
+.delegate-status.is-blocked {
+  background: #fdecec;
+  color: #c03a3a;
+}
+
+.delegate-status.is-running {
+  background: #eef2ff;
+  color: #4d61d8;
+}
+
+.delegate-empty {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+@media (max-width: 560px) {
+  .delegate-row {
+    gap: 7px;
+    padding: 9px;
+  }
+
+  .delegate-meta code {
+    max-width: 130px;
+  }
+}
+
+/* 派发子智能体的确认摘要 */
+.approval-delegate {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.approval-delegate-reason {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.approval-delegate-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid #edf0f5;
+  border-radius: 8px;
+  background: #fbfcfe;
+}
+
+.approval-delegate-row .delegate-type {
+  margin-top: 0;
+}
+
+.approval-delegate-row strong {
+  display: block;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+
+.approval-delegate-row small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+}

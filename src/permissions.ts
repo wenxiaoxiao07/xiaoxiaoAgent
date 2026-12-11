@@ -13,6 +13,14 @@ import { stdin, stdout } from "node:process";
 export type Risk = "safe" | "confirm" | "deny";
 export type AskResult = "y" | "n" | "a";
 
+/** 一次工具调用属于谁：主 Agent 还是某个子智能体。 */
+export interface AgentActor {
+  id: string;
+  role: "main" | "explore" | "worker";
+  /** 子智能体的任务目标，用于确认弹窗展示 */
+  goal?: string;
+}
+
 /** 工具来源：内置工具 / MCP Server。确认弹窗和轨迹展示都靠它区分。 */
 export interface ToolMeta {
   source: "builtin" | "mcp";
@@ -20,6 +28,8 @@ export interface ToolMeta {
   server?: string;
   /** MCP Server 内的原始工具名 */
   tool?: string;
+  /** 调用者；子智能体的确认弹窗会显示角色与任务 */
+  agent?: AgentActor;
 }
 
 export interface AskOutcome {
@@ -71,9 +81,17 @@ export const REMEMBERABLE = new Set(["write_file"]);
 /** 这些目录只能由程序自身维护：技能定义、会话日志，禁止 Agent 用 write_file 改写 */
 const PROTECTED_WRITE_DIRS = new Set(["skills", ".agent"]);
 
-/** 把路径解析成绝对路径；不在工作区内（含符号链接/目录联接逃逸）返回 null */
-export function resolveInWorkspace(input: string): string | null {
-  const abs = path.resolve(WORKSPACE, input);
+/** 路径是否在某个根目录内（Windows 不区分大小写）。 */
+export function isPathInside(root: string, target: string): boolean {
+  const normalizedRoot = process.platform === "win32" ? root.toLowerCase() : root;
+  const normalizedTarget = process.platform === "win32" ? target.toLowerCase() : target;
+  const relative = path.relative(normalizedRoot, normalizedTarget);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** 把路径解析成绝对路径；不在指定根目录内（含符号链接/目录联接逃逸）返回 null */
+export function resolveInWorkspace(input: string, root = WORKSPACE): string | null {
+  const abs = path.resolve(root, input);
 
   // 目标可能尚不存在（write_file 会新建文件），从最深的存在祖先开始 realpath
   let probe = abs;
@@ -90,12 +108,7 @@ export function resolveInWorkspace(input: string): string | null {
     return null; // 解析失败一律拒绝，fail-closed
   }
 
-  // Windows 不区分大小写，比较时统一小写
-  const root = process.platform === "win32" ? WORKSPACE.toLowerCase() : WORKSPACE;
-  const target = process.platform === "win32" ? real.toLowerCase() : real;
-  const sep = path.sep;
-  const inside = target === root || target.startsWith(root + sep);
-  return inside ? abs : null;
+  return isPathInside(root, real) ? abs : null;
 }
 
 // ---------- 终端确认 ----------
@@ -171,10 +184,51 @@ export class PermissionManager {
   private ask: Ask;
   private autoApprove: boolean;
   private alwaysAllowed = new Set<string>();
+  private readonly workspace: string;
+  private readonly allowedRoots?: string[];
+  private readonly deniedPaths: string[];
 
-  constructor(opts: { ask?: Ask; autoApprove?: boolean } = {}) {
+  constructor(
+    opts: {
+      ask?: Ask;
+      autoApprove?: boolean;
+      /** 子智能体可以用更窄的工作区；默认继承全局 WORKSPACE。 */
+      workspace?: string;
+      /** 只允许访问这些根目录（绝对路径），用于 worker 的 scope 限制。 */
+      allowedRoots?: string[];
+      /** 永远禁止访问的目录（如 .agent）。 */
+      deniedPaths?: string[];
+    } = {},
+  ) {
     this.ask = opts.ask ?? terminalAsk;
     this.autoApprove = opts.autoApprove ?? process.env.AGENT_AUTO_APPROVE === "1";
+    this.workspace = opts.workspace ?? WORKSPACE;
+    this.allowedRoots = opts.allowedRoots?.map((root) => path.resolve(this.workspace, root));
+    this.deniedPaths = (opts.deniedPaths ?? []).map((root) => path.resolve(this.workspace, root));
+  }
+
+  /**
+   * 派生子智能体用的权限管理器：
+   * - 继承 ask / autoApprove，但不继承“本会话一直允许”（避免子调用扩大父授权）；
+   * - 只能收窄工作区与可访问范围，不能比父更宽。
+   */
+  child(
+    opts: {
+      allowedRoots?: string[];
+      deniedPaths?: string[];
+    } = {},
+  ): PermissionManager {
+    return new PermissionManager({
+      ask: this.ask,
+      autoApprove: this.autoApprove,
+      workspace: this.workspace,
+      ...(opts.allowedRoots ? { allowedRoots: opts.allowedRoots } : {}),
+      deniedPaths: [...this.deniedPaths, ...(opts.deniedPaths ?? [])],
+    });
+  }
+
+  get workspacePath(): string {
+    return this.workspace;
   }
 
   /** 注入确认函数；传 undefined 恢复终端确认（测试用） */
@@ -228,17 +282,24 @@ export class PermissionManager {
   /** 硬规则：工作区范围 + 灾难性命令，永远先于确认执行 */
   private hardLimit(name: string, args: Record<string, unknown>): string | undefined {
     if (PATH_TOOLS.has(name)) {
-      const p = args.path;
-      if (typeof p === "string" && resolveInWorkspace(p) === null) {
-        return `路径 ${JSON.stringify(p)} 在工作区 ${WORKSPACE} 之外，禁止访问。`;
-      }
-      if (name === "write_file" && typeof p === "string") {
-        const abs = resolveInWorkspace(p);
-        if (abs) {
-          const rel = path.relative(WORKSPACE, abs);
+      // list_dir 的 path 是可选的；缺省等价于 "."，不能跳过 scope 校验。
+      const p = typeof args.path === "string" ? args.path : name === "list_dir" ? "." : undefined;
+      if (typeof p === "string") {
+        const abs = resolveInWorkspace(p, this.workspace);
+        if (abs === null) {
+          return `路径 ${JSON.stringify(p)} 在工作区 ${this.workspace} 之外，禁止访问。`;
+        }
+        if (this.deniedPaths.some((root) => isPathInside(root, abs))) {
+          return `路径 ${JSON.stringify(p)} 位于受保护目录，禁止访问。`;
+        }
+        if (this.allowedRoots && !this.allowedRoots.some((root) => isPathInside(root, abs))) {
+          return `路径 ${JSON.stringify(p)} 不在本次子任务允许的范围内。`;
+        }
+        if (name === "write_file") {
+          const rel = path.relative(this.workspace, abs);
           const first = rel.split(path.sep)[0]?.toLowerCase() ?? "";
           if (PROTECTED_WRITE_DIRS.has(first)) {
-            return `受保护目录：${path.join(WORKSPACE, first)} 只能由程序维护，禁止用 write_file 修改。`;
+            return `受保护目录：${path.join(this.workspace, first)} 只能由程序维护，禁止用 write_file 修改。`;
           }
         }
       }

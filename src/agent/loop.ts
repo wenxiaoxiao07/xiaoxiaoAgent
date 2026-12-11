@@ -8,9 +8,9 @@ import type {
   ContextConfig,
   TokenUsageInfo,
 } from "../context/types.js";
-import { permission, type Ask } from "../permissions.js";
 import type { ToolSet } from "../registry.js";
-import type { SessionStore } from "../session/store.js";
+import type { SessionEventSink } from "../session/types.js";
+import { isToolResultExecuted, isToolResultSuccess } from "../tools/result.js";
 import {
   DEFAULT_REPEAT_MAX_TIMES,
   DEFAULT_REPEAT_WINDOW_STEPS,
@@ -39,17 +39,15 @@ export type AgentEvent =
   | { type: "max_steps"; steps: number };
 
 export interface RunLoopOptions {
-  store: SessionStore;
+  store: SessionEventSink;
   messages: ChatMessage[];
   messageSeqs: number[];
   lastCompaction?: CompactionRecord;
   systemPrompt: string;
   client: OpenAI;
   model: string;
-  /** 本轮可用的工具集：内置工具 + MCP 工具。 */
+  /** 本轮可用的工具集：内置工具 + MCP 工具；权限管理器已绑定在 ToolSet 上。 */
   tools: ToolSet;
-  /** 注入人工确认；不传则使用终端确认（CLI）。 */
-  ask?: Ask;
   emit: (event: AgentEvent) => void;
   signal?: AbortSignal;
   maxSteps: number;
@@ -57,6 +55,11 @@ export interface RunLoopOptions {
   repeatWindowSteps?: number;
   /** 同一签名连续得到相同结果的次数阈值，默认 3。 */
   repeatMaxTimes?: number;
+  /**
+   * 最后一步强制收尾：省略 tools，并追加一条一次性的 user 提示，
+   * 给模型最后一次输出结构化结论的机会。只给子智能体使用。
+   */
+  forceFinalAnswerOnLastStep?: boolean;
   contextConfig: ContextConfig;
   contextEnabled: boolean;
   summaryMaxTokens: number;
@@ -68,40 +71,6 @@ function abortedError(): Error {
   return error;
 }
 
-/**
- * 判断这次工具调用是否真的开始执行了。
- * 权限拒绝、参数错误、未知工具等没有产生副作用，不应占用重复调用窗口。
- */
-function wasExecuted(result: string): boolean {
-  return !(
-    result.startsWith("未知工具") ||
-    result.startsWith("参数错误") ||
-    result.startsWith("用户拒绝") ||
-    result.startsWith("拒绝访问") ||
-    result.startsWith("未执行") ||
-    result.startsWith("未知技能") ||
-    result.includes("禁止访问") ||
-    result.includes("被策略禁用")
-  );
-}
-
-/** 只有成功结果才代表任务有进展；失败命令重试仍应被重复检测覆盖。 */
-function isSuccessfulResult(result: string): boolean {
-  return !(
-    result.startsWith("工具执行出错") ||
-    result.startsWith("命令执行出错") ||
-    result.startsWith("命令超时") ||
-    result.startsWith("读取失败") ||
-    result.startsWith("写入失败") ||
-    result.startsWith("未知技能") ||
-    result.startsWith("参数错误") ||
-    result.startsWith("用户拒绝") ||
-    result.startsWith("拒绝访问") ||
-    result.startsWith("未执行") ||
-    result.startsWith("[MCP 工具返回错误]")
-  );
-}
-
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortedError();
 }
@@ -111,11 +80,15 @@ async function request(
   client: OpenAI,
   model: string,
   messages: ChatMessage[],
-  tools: OpenAI.ChatCompletionTool[],
+  tools?: OpenAI.ChatCompletionTool[],
 ): Promise<OpenAI.ChatCompletion> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await client.chat.completions.create({ model, messages, tools });
+      return await client.chat.completions.create({
+        model,
+        messages,
+        ...(tools ? { tools } : {}),
+      });
     } catch (error) {
       const status = (error as { status?: number }).status;
       const retryable = status === 429 || (typeof status === "number" && status >= 500);
@@ -128,6 +101,9 @@ async function request(
     }
   }
 }
+
+export const FINAL_ANSWER_HINT =
+  "这是本次任务的最后一步，工具已关闭。请直接输出约定的最终 JSON，不要调用工具。";
 
 /**
  * 核心循环：CLI 与 Web 共用。
@@ -145,6 +121,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
     emit,
     signal,
     maxSteps,
+    forceFinalAnswerOnLastStep = false,
     contextConfig,
     contextEnabled,
     summaryMaxTokens,
@@ -165,7 +142,6 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
   let compactionFailures = 0;
   let lastReply = "";
 
-  permission.setAsk(options.ask);
   try {
     for (let step = 1; step <= maxSteps; step++) {
       throwIfAborted(signal);
@@ -262,7 +238,16 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
 
       throwIfAborted(signal);
       const requestLength = messages.length;
-      const resp = await request(client, model, messages, schemas);
+      const finalTurn = forceFinalAnswerOnLastStep && step === maxSteps;
+      const requestMessages: ChatMessage[] = finalTurn
+        ? [...messages, { role: "user", content: FINAL_ANSWER_HINT }]
+        : messages;
+      const resp = await request(
+        client,
+        model,
+        requestMessages,
+        finalTurn ? undefined : schemas,
+      );
       lastUsage = resp.usage?.prompt_tokens
         ? { promptTokens: resp.usage.prompt_tokens, messageCount: requestLength }
         : undefined;
@@ -329,7 +314,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
             result = await tools.execute(name, args);
 
             // 只把真正执行过的调用计入窗口；拒绝、参数错误不占用历史。
-            if (wasExecuted(result)) {
+            if (isToolResultExecuted(result)) {
               const digest = resultDigest(result);
               const prior = repeatGuard.findPrior(signature, digest);
               if (prior) {
@@ -339,7 +324,7 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
               repeatGuard.record(signature, step, digest, result);
               // 成功写入等有进展的操作推进状态水位，
               // 让「改完再验证」不被判定成没有进展。
-              if (isSuccessfulResult(result) && tools.isProgressTool(name, args)) {
+              if (isToolResultSuccess(result) && tools.isProgressTool(name, args)) {
                 repeatGuard.markMutation(step, signature);
               }
             }
@@ -371,7 +356,5 @@ export async function runLoop(options: RunLoopOptions): Promise<{ reply: string;
       // 会话可能已关闭，忽略写入失败
     }
     throw error;
-  } finally {
-    permission.setAsk(undefined);
   }
 }

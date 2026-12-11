@@ -12,6 +12,7 @@
     "check:skills": "tsx scripts/check-skills.ts",
     "check:mcp": "tsx scripts/check-mcp.ts",
     "check:repeat": "tsx scripts/check-repeat.ts",
+    "check:subagent": "tsx scripts/check-subagent.ts",
     "mcp:check": "tsx scripts/check-mcp.ts",
     "web": "tsx --env-file=.env src/web/server.ts",
     "web:dev": "npm --prefix web run dev",

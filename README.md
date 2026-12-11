@@ -1,7 +1,7 @@
 # Nami Agent
 
 一个本地运行的智能体工作台：CLI + Web UI 共用同一套 Agent 循环、工具集与权限策略。
-Agent 可以读取/写入工作区文件、执行命令、加载技能，也可以接入外部 **MCP Server** 扩展工具。
+Agent 可以读取/写入工作区文件、执行命令、加载技能、派发子智能体，也可以接入外部 **MCP Server** 扩展工具。
 
 ## 快速开始
 
@@ -39,6 +39,39 @@ CLI 模式：`npm run agent`。
   - 内置工具显示中文动作名，MCP 工具显示 `MCP` 徽标、`Server` 与原始工具名。
 - 需要人工确认的工具会弹出确认框，支持“拒绝 / 允许一次”，并带 120 秒超时。
 - 移动端侧栏为抽屉模式，顶部菜单按钮可打开。
+- 主 Agent 派发子任务时，轨迹里会出现 `delegate_task` 卡片，展示每个子任务的类型、
+  状态、步数、耗时、改动文件数与 trace 文件名；子任务写文件/执行命令的确认框会标注来源子智能体。
+
+## 子智能体
+
+主 Agent 通过 `delegate_task` 派发子任务。它本身也是一个普通工具，走统一的 `ToolSet`、
+权限与确认流程；子 Agent 不是独立产品，只服务于当前这一轮主任务。
+实现细节与边界见 [docs/SUBAGENTS.md](docs/SUBAGENTS.md)。
+
+两种角色：
+
+| 类型 | 工具 | 用途 | 并行 |
+| --- | --- | --- | --- |
+| `explore` | `read_file` / `list_dir` | 调查代码、收集证据，不写文件 | 最多 3 个同时 |
+| `worker` | `read_file` / `list_dir` / `write_file`（`run_shell` 默认关闭） | 在指定 `scope` 内实现或修改 | 串行 |
+
+约束与行为：
+
+- 一次最多 4 个子任务；`explore` 最多 10 步，`worker` 最多 20 步。
+- 单次父运行默认预算：8 个任务、100 步（保守按 `maxSteps` 之和）、15 分钟；超限在确认前
+  直接返回 `未执行：...`，不会启动任何子任务。
+- 子 Agent 只收到 `system + task`，不会继承主对话历史；结果按固定 JSON 契约返回
+  （`status/summary/findings/tests/changedFiles/openQuestions`），主 Agent 只拿结论。
+- 子 Agent 的工具集是父工具集的受限副本：`explore` 只保留只读工具，
+  `worker` 默认只有 `read_file` / `list_dir` / `write_file`，不继承 MCP、技能和
+  `delegate_task`（只允许一层）。
+- **`run_shell` 默认不交给子智能体**：它没有 OS 级路径沙箱，`scope` 只对文件工具生效。
+  需要子 Agent 跑构建/测试时，显式设置 `NAMI_SUBAGENT_SHELL=1`，此时仍会逐条确认，
+  但必须接受“命令可能绕过 scope”的残余风险；更稳妥的做法是让主 Agent 执行验证。
+- 权限是父权限的子集：`allowedRoots` 收敛到 `scope`，`.agent/` 始终拒绝读取；
+  子工具需要确认时，确认框会带“来源：子智能体”。
+- 完整子轨迹写入 `.agent/subagents/<parent-session>/<child>.jsonl`，不进入主对话；
+  UI 只展示摘要，避免主上下文被中间过程占满。
 
 ## 工具与权限
 
@@ -139,6 +172,7 @@ src/
   agent/           Agent 循环、系统提示、消息类型
   tools/           内置工具、ToolSet、注册表
   mcp/             MCP 配置、stdio/HTTP 传输、连接管理、ToolSet 适配
+  subagents/       explore/worker 运行时、调度、输出契约、delegate_task
   permissions.ts   硬规则 + 风险分级 + 人工确认
   session/         会话/事件持久化与重放
   web/             HTTP/WS 服务、运行管理、时间线、审批
@@ -156,12 +190,21 @@ npm run check:tools
 npm run check:session
 npm run check:shell
 npm run check:skills
+npm run check:context
+npm run check:repeat
+npm run check:subagent
 npm run mcp:check   # 等价于 npm run check:mcp
 ```
 
 `check:mcp` / `mcp:check` 覆盖：命名空间、分页、统一执行入口、safe/confirm/deny、环境隔离、超时、
 `isError`、`tools/list_changed`、崩溃清理、shutdown、配置错误、工作区配置拒绝、
 不支持的传输类型等。
+
+`check:subagent` 覆盖：JSON 围栏解析、非 JSON 降级、`need_context`、未知状态归一、
+scope 越界/项目内路径、子权限对 `list_dir` 缺省 path 的拒绝、`.agent` 读取拒绝、
+子 Agent 默认无 shell、显式 `NAMI_SUBAGENT_SHELL=1` 才启用、explore 永不获得 shell。
+`check:repeat` 覆盖：R1（无写入连续相同调用）与 R2（有写入但结果连续相同）、
+增量写入放行、签名规范化、窗口淘汰、`run_shell` 写操作识别、UI blocked 状态。
 
 ## 安全提醒
 

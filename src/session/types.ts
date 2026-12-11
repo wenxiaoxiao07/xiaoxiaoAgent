@@ -74,6 +74,13 @@ export type SessionEvent = SessionPayload & {
   ts: string;
 };
 
+/** runLoop 只需要追加事件和读取 seq；子智能体用内存实现即可。 */
+export interface SessionEventSink {
+  readonly lastSeq: number;
+  append(payload: SessionPayload): SessionEvent;
+  close(): void;
+}
+
 export interface PendingToolCall {
   toolCallId: string;
   name: string;

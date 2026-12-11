@@ -1,5 +1,11 @@
 import type OpenAI from "openai";
-import { permission, type Risk, type ToolMeta } from "./permissions.js";
+import {
+  permission as globalPermission,
+  type AgentActor,
+  type PermissionManager,
+  type Risk,
+  type ToolMeta,
+} from "./permissions.js";
 
 /**
  * 工具注册表（数据驱动）
@@ -46,6 +52,10 @@ export interface ToolDef {
   progress?: ProgressCheck;
   /** 工具来源；MCP 工具会带上 server / 原始工具名，供确认弹窗和轨迹展示。 */
   meta?: ToolMeta;
+  /** true 表示工具不会修改工作区；explore 子智能体只拿到这类内置工具。 */
+  readOnly?: boolean;
+  /** true 表示只允许主 Agent 使用；子智能体工具集会过滤掉。 */
+  mainOnly?: boolean;
 }
 
 /** 工具返回给模型的最大字符数，超出部分保留头尾（避免撑爆上下文） */
@@ -97,6 +107,15 @@ function validateTool(def: ToolDef): string {
  */
 export class ToolSet {
   private readonly tools = new Map<string, ToolDef>();
+
+  constructor(
+    private readonly permissionManager: PermissionManager = globalPermission,
+    private readonly actor?: AgentActor,
+  ) {}
+
+  get permission(): PermissionManager {
+    return this.permissionManager;
+  }
 
   register(def: ToolDef): ToolDef {
     const name = validateTool(def);
@@ -172,11 +191,15 @@ export class ToolSet {
     if (preflight) return preflight;
 
     // 权限判定统一在这里：硬规则 → 风险分级 → 人工确认
-    const decision = await permission.check(
+    const meta: ToolMeta = {
+      ...(tool.meta ?? { source: "builtin" as const }),
+      ...(this.actor ? { agent: this.actor } : {}),
+    };
+    const decision = await this.permissionManager.check(
       name,
       (args ?? {}) as ToolArgs,
       tool.risk ?? "confirm",
-      tool.meta,
+      meta,
     );
     if (!decision.allowed) return decision.reason ?? "操作被拒绝";
 
@@ -190,11 +213,18 @@ export class ToolSet {
 }
 
 /** 进程级默认工具集：内置工具在 import 时注册到这里，脚本 / 检查直接用它。 */
-export const defaultToolSet = new ToolSet();
+export const defaultToolSet = new ToolSet(globalPermission);
 
-/** 复制默认工具集，得到一次运行的可变工具集（之后可追加 MCP 工具）。 */
-export function createToolSet(source: ToolSet = defaultToolSet): ToolSet {
-  const set = new ToolSet();
+/**
+ * 复制默认工具集，得到一次运行的可变工具集（之后可追加 MCP 工具）。
+ * permission 必须按运行传入，避免并行运行/子智能体互相覆盖确认函数。
+ */
+export function createToolSet(
+  source: ToolSet = defaultToolSet,
+  permissionManager: PermissionManager = source.permission,
+  actor?: AgentActor,
+): ToolSet {
+  const set = new ToolSet(permissionManager, actor);
   for (const name of source.listTools()) {
     const tool = source.get(name);
     if (tool) set.register(tool);

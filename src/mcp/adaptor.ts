@@ -1,3 +1,4 @@
+import type { PermissionManager } from "../permissions.js";
 import { createToolSet, type ToolDef, type ToolSet } from "../tools/index.js";
 import type { McpManager, McpToolInfo } from "./manager.js";
 
@@ -29,8 +30,11 @@ export function toToolDef(manager: McpManager, info: McpToolInfo): ToolDef {
  * 生成一次运行使用的工具集：内置工具 + 当前已就绪的 MCP 工具。
  * MCP 工具名统一为 mcp_<server>_<tool>，来源信息随 ToolDef.meta 进入确认弹窗与轨迹。
  */
-export function createRuntimeToolSet(manager?: McpManager): ToolSet {
-  const set = createToolSet();
+export function createRuntimeToolSet(
+  manager?: McpManager,
+  permissionManager?: PermissionManager,
+): ToolSet {
+  const set = createToolSet(undefined, permissionManager);
   if (!manager) return set;
 
   for (const info of manager.listTools()) {

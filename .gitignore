@@ -7,10 +7,14 @@ node_modules/
 .agent/
 web/dist/
 web/.npm-cache/
-docs/
+docs/*
+!docs/SUBAGENTS.md
 .workbuddy/
 assert/
 
 # 忽略掉skills技能文件，用户需自定义技能
 skills/*
 !skills/README.md
+
+# 忽略掉临时文件
+.tmp/

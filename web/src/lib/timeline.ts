@@ -262,7 +262,7 @@ export function applyAgentEvent(turn: TimelineTurn, event: AgentEvent): Timeline
 export interface ToolDisplay {
   title: string;
   subtitle: string;
-  kind: "read" | "write" | "shell" | "skill" | "mcp" | "other";
+  kind: "read" | "write" | "shell" | "skill" | "mcp" | "delegate" | "other";
 }
 
 function firstString(args: Record<string, unknown>): string {
@@ -304,6 +304,14 @@ export function describeTool(tool: TimelineTool): ToolDisplay {
   }
   if (tool.name === "load_skill") {
     return { title: "加载技能", subtitle: String(args.name ?? ""), kind: "skill" };
+  }
+  if (tool.name === "delegate_task") {
+    const tasks = Array.isArray(args.tasks) ? args.tasks : [];
+    return {
+      title: tasks.length > 0 ? `派发 ${tasks.length} 个子任务` : "派发子任务",
+      subtitle: clip(String(args.reason ?? ""), 90),
+      kind: "delegate",
+    };
   }
   return { title: tool.name, subtitle: clip(firstString(args), 90), kind: "other" };
 }

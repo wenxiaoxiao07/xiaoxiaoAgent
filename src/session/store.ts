@@ -13,7 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import type { SessionEvent, SessionPayload, StoredSession } from "./types.js";
+import type { SessionEvent, SessionEventSink, SessionPayload, StoredSession } from "./types.js";
 import { SESSION_SCHEMA_VERSION } from "./types.js";
 
 const SESSION_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
@@ -103,7 +103,7 @@ function sessionIdNow(): string {
   );
 }
 
-export class SessionStore {
+export class SessionStore implements SessionEventSink {
   readonly sessionId: string;
   readonly dir: string;
   readonly eventsPath: string;

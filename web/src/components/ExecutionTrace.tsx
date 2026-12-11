@@ -30,6 +30,7 @@ const KIND_ICON: Record<string, IconName> = {
   shell: "terminal",
   skill: "book",
   mcp: "wrench",
+  delegate: "sparkles",
   other: "wrench",
 };
 
@@ -53,6 +54,111 @@ function StatusDot({ status }: { status: ToolStatus }) {
     );
   }
   return <span className="tool-status-icon is-pending" aria-label="等待执行" />;
+}
+
+interface DelegateRowView {
+  key: string;
+  type: string;
+  goal: string;
+  status: string;
+  summary: string;
+  changedFiles: string[];
+  tracePath?: string;
+  error?: string;
+  steps?: number;
+  durationMs?: number;
+}
+
+interface DelegateView {
+  reason: string;
+  rows: DelegateRowView[];
+}
+
+const DELEGATE_STATUS: Record<string, string> = {
+  completed: "完成",
+  partial: "部分完成",
+  needs_context: "需要补充",
+  failed: "失败",
+  running: "执行中",
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function parseRecord(text: string | undefined): Record<string, unknown> | null {
+  if (!text) return null;
+  try {
+    return asRecord(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
+/** 把 delegate_task 的参数/结果解析成按任务分组的卡片数据。 */
+function readDelegate(tool: TimelineTool): DelegateView {
+  const args = parseRecord(tool.args) ?? {};
+  const result = parseRecord(tool.result) ?? {};
+  const tasks = Array.isArray(args.tasks) ? args.tasks.map(asRecord).filter(Boolean) : [];
+  const results = Array.isArray(result.results) ? result.results.map(asRecord).filter(Boolean) : [];
+  const rows = tasks.map((task, index) => {
+    const item = results[index] ?? results.find((entry) => entry?.id === task?.id) ?? null;
+    const status = item ? asString(item.status) || "completed" : tool.status === "running" ? "running" : tool.status;
+    return {
+      key: `${asString(task?.id) || index}`,
+      type: asString(task?.type) || "explore",
+      goal: asString(task?.goal) || asString(item?.id) || "子任务",
+      status,
+      summary: asString(item?.summary),
+      changedFiles: asStringArray(item?.changedFiles),
+      tracePath: asString(item?.tracePath) || undefined,
+      error: asString(item?.error) || undefined,
+      steps: typeof item?.steps === "number" ? item.steps : undefined,
+      durationMs: typeof item?.durationMs === "number" ? item.durationMs : undefined,
+    };
+  });
+  return { reason: asString(args.reason), rows };
+}
+
+function DelegateDetail({ tool }: { tool: TimelineTool }) {
+  const { reason, rows } = readDelegate(tool);
+  if (rows.length === 0) {
+    return <p className="delegate-empty">已收到派发请求，正在准备子任务…</p>;
+  }
+  return (
+    <div className="delegate-detail">
+      {reason ? <p className="delegate-reason">{reason}</p> : null}
+      <div className="delegate-list">
+        {rows.map((row) => (
+          <div className={`delegate-row is-${row.status} is-${row.type}`} key={row.key}>
+            <span className="delegate-type">{row.type === "worker" ? "worker" : "explore"}</span>
+            <div className="delegate-body">
+              <strong>{row.goal}</strong>
+              {row.summary ? <p>{row.summary}</p> : null}
+              {row.error ? <p className="delegate-error">{row.error}</p> : null}
+              <div className="delegate-meta">
+                {row.changedFiles.length > 0 ? <span>{row.changedFiles.length} 个文件改动</span> : null}
+                {row.steps !== undefined ? <span>{row.steps} 步</span> : null}
+                {row.durationMs !== undefined ? <span>{formatDuration(row.durationMs)}</span> : null}
+                {row.tracePath ? <code title={row.tracePath}>{row.tracePath.split(/[\\/]/).pop()}</code> : null}
+              </div>
+            </div>
+            <span className={`delegate-status is-${row.status}`}>
+              {DELEGATE_STATUS[row.status] ?? row.status}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function ToolRow({ tool }: { tool: TimelineTool }) {
@@ -85,13 +191,14 @@ function ToolRow({ tool }: { tool: TimelineTool }) {
 
       {open ? (
         <div className="tool-detail">
-          {tool.args ? (
+          {display.kind === "delegate" ? <DelegateDetail tool={tool} /> : null}
+          {tool.args && display.kind !== "delegate" ? (
             <div className="tool-detail-block">
               <span className="tool-detail-label">参数</span>
               <pre>{tool.args}</pre>
             </div>
           ) : null}
-          {tool.result !== undefined ? (
+          {tool.result !== undefined && display.kind !== "delegate" ? (
             <div className="tool-detail-block">
               <span className="tool-detail-label">结果</span>
               <pre

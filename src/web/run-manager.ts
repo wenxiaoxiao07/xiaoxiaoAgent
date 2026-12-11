@@ -13,7 +13,8 @@ import {
 import type { ChatMessage, CompactionRecord } from "../context/types.js";
 import { createRuntimeToolSet } from "../mcp/adaptor.js";
 import type { McpManager } from "../mcp/manager.js";
-import { permission, type Ask } from "../permissions.js";
+import { PermissionManager, type Ask } from "../permissions.js";
+import { createDelegateTool } from "../subagents/delegate.js";
 import {
   SessionStore,
   defaultSessionsRoot,
@@ -69,7 +70,7 @@ export class RunManager {
     text: string,
     options: RunOptions,
   ): Promise<RunResult> {
-    permission.reset();
+    const permissions = new PermissionManager({ ask: options.ask });
 
     let store: SessionStore;
     let messages: ChatMessage[];
@@ -114,18 +115,32 @@ export class RunManager {
     options.onSession(activeId);
     options.onStarted?.(activeId, text);
 
+    const client = createClient();
+
     try {
+      // 先刷新 MCP 工具目录，再构建本轮工具集，避免漏掉刚连接的 Server。
       await this.mcpManager?.refreshAll();
+      const tools = createRuntimeToolSet(this.mcpManager, permissions);
+      tools.register(
+        createDelegateTool({
+          parentPermission: permissions,
+          parentTools: tools,
+          client,
+          model: MODEL,
+          parentSessionId: activeId,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      );
+
       const result = await runLoop({
         store,
         messages,
         messageSeqs,
         ...(lastCompaction ? { lastCompaction } : {}),
         systemPrompt: SYSTEM_PROMPT,
-        client: createClient(),
+        client,
         model: MODEL,
-        tools: createRuntimeToolSet(this.mcpManager),
-        ask: options.ask,
+        tools,
         emit: options.emit,
         ...(options.signal ? { signal: options.signal } : {}),
         maxSteps: MAX_STEPS,
