@@ -209,6 +209,7 @@ npm run check:skills
 npm run check:context
 npm run check:repeat
 npm run check:subagent
+npm run check:plan
 npm run mcp:check   # 等价于 npm run check:mcp
 ```
 
@@ -221,6 +222,8 @@ scope 越界/项目内路径、子权限对 `list_dir` 缺省 path 的拒绝、`
 子 Agent 默认无 shell、显式 `NAMI_SUBAGENT_SHELL=1` 才启用、explore 永不获得 shell。
 `check:repeat` 覆盖：R1（无写入连续相同调用）与 R2（有写入但结果连续相同）、
 增量写入放行、签名规范化、窗口淘汰、`run_shell` 写操作识别、UI blocked 状态。
+`check:plan` 覆盖：草稿/执行阶段校验、revision 冲突、只读工具集物理隔离、全步骤完成自动
+completed、中断恢复、旧会话无 plan 兼容、执行 prompt 与证据更新。
 
 ## 安全提醒
 

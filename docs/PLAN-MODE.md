@@ -739,5 +739,6 @@ plan_pause     暂停执行
   运行时即被视为可恢复。已完成步骤不会重跑。
 - `update_plan` 在执行阶段只接受步骤 `status` / `evidence` / `blockedReason` 的变化；
   标题、验收、文件、依赖和 `in_progress` 数量都按 `validatePlan` 校验。
-- 驳回会把计划置为 `blocked` 并记录 `rejectedReason`；用户可以修改后重新 `update_plan`。
+- 驳回会把计划置回 `draft` 并记录 `rejectedReason`；用户可以修改后重新 `update_plan`。
 - v1 不缩短 `maxSteps`；规划阶段仍使用会话的默认步数上限。
+- 测试：`npm run check:plan`（23 项），覆盖状态机、revision、只读工具集、执行阶段不可变字段与 prompt。
